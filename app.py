@@ -575,12 +575,13 @@ render_keno_section(section_id=1, default_top_val=20)
 
 
 # =====================================================================
-# MODUŁ ALGORYTMU PREDYKCYJNEGO V35 + ANALIZA ODSTĘPÓW MIĘDZY PEŁNYMI TRAFIENIAMI 2/2:
-# 1) DOMYŚLNY TRYB = ZWYCIĘZCA NA 1209 GRACH: "🔄 HYBRYDA | 🛡️ MIESZANA PARA (2 STREFY, MAX 1 🔴)"
-# 2) NAPRAWA BŁĘDU DZIURY 68–77% (KONIEC Z "🌱 NOWA (5/7)") + ŁAGODNE CHŁODZENIE SERII 4x
-# 3) WZMOCNIENIE ŻYWEGO KWADRATU s_d1, PRZEWAGA +3 PKT DLA 🟢 ŚWIEŻYCH ORAZ STABILIZACJA OKNA 5
-# 4) NOWY MODUŁ "📏 ANALIZA ODSTĘPÓW 2/2" DLA ZAKRESÓW (5,6,7,8,9,10,12,15) NA CAŁEJ BAZIE:
-#    ŚREDNI ODSTĘP, MAX ODSTĘP, MEDIANA, AKTUALNA PRZERWA OD 2/2 ORAZ SERIE 2/2 POD RZĄD!
+# MODUŁ ALGORYTMU PREDYKCYJNEGO V36:
+# 1) PEŁNA ANALIZA ODSTĘPÓW DLA WSZYSTKICH 8 ZAKRESÓW (5,6,7,8,9,10,12,15):
+#    - PEŁNE 2/2 (ŚR., MAX, MEDIANA, TERAZ) + MIN. 1 Z PARY (MAX/ŚR.) + TOP 5: 2+ TRAF. (MAX/ŚR.)
+# 2) NOWY MODUŁ "🩻 RENTGEN NAJDŁUŻSZEJ PRZERWY BEZ 2/2" DLA WSZYSTKICH 8 ZAKRESÓW:
+#    - DOKŁADNE #ID SUSZY, ŚR. POWTÓREK KENO, TRAFIENIA 1/2 I 2+/5, UCIECZKI NA #3,
+#      PORÓWNANIE Z SUROWYM RANKINGIEM ORAZ TRAFIENIA 2/2 W POZOSTAŁYCH OKNACH!
+# 3) NATYCHMIASTOWY PODGLĄD LOSOWANIE PO LOSOWANIU DLA REKORDOWEJ PRZERWY DOWOLNEGO OKNA
 # =====================================================================
 from collections import defaultdict, Counter
 from datetime import datetime, timedelta
@@ -594,7 +595,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     max_table_bt = 40
 
     if len(df_full) < 80:
-        st.warning(f"Za mało danych w bazie ({len(df_full)}), aby uruchomić moduł V35 (wymagane min. 80 losowań).")
+        st.warning(f"Za mało danych w bazie ({len(df_full)}), aby uruchomić moduł V36 (wymagane min. 80 losowań).")
         return
 
     all_lists = df_full["numbers_list"].tolist()
@@ -613,10 +614,14 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     except Exception:
         target_time_str = "T+1 (za 4 min)"
 
-    st.header(f"🧠 Algorytm V35 — Poprawiona Hybryda + Analiza Odstępów 2/2 na #{target_draw_id} (godz. {target_time_str})")
+    # Globalna seria powtórek T -> T+1 w całej bazie (używana w Pulsie oraz w Rentgenie suszy)
+    repeats_series = [len(all_sets[i].intersection(all_sets[i + 1])) for i in range(total_draws - 1)]
+    avg_global_rep = sum(repeats_series) / max(1, len(repeats_series))
+
+    st.header(f"🧠 Algorytm V36 — Rentgen Odstępów (5–15) + Poprawiona Hybryda na #{target_draw_id} (godz. {target_time_str})")
 
     # =================================================================
-    # PRZEŁĄCZNIKI (DOMYŚLNIE ZWYCIĘZCA Z 1209 GIER: HYBRYDA | MIESZANA 2 STREFY)
+    # PRZEŁĄCZNIKI TRYBU SILNIKA I FILTRA PARY
     # =================================================================
     mode_map = {
         "🔄 Hybryda (Tabela 1 + Niebieska 🟦)": "hybrid",
@@ -633,13 +638,13 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         selected_mode_label = st.radio(
             "🎛️ Tryb silnika (domyślnie zwycięska Hybryda):",
             options=list(mode_map.keys()),
-            index=0, horizontal=True, key="v35_engine_mode_radio"
+            index=0, horizontal=True, key="v36_engine_mode_radio"
         )
     with c_m2:
         selected_pf_label = st.radio(
-            "🎯 Dobór Pary #1+#2 (domyślnie zwycięska Mieszana 2 strefy):",
+            "🎯 Dobór Pary #1+#2 (domyślnie Mieszana 2 strefy):",
             options=list(pair_filter_map.keys()),
-            index=0, horizontal=True, key="v35_pair_filter_radio"
+            index=0, horizontal=True, key="v36_pair_filter_radio"
         )
 
     active_mode = mode_map[selected_mode_label]
@@ -648,12 +653,12 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     pf_short = "🛡️ MIESZANA" if active_pf == "mixed_div" else ("📋 SUROWY" if active_pf == "raw" else "🟢 ŚWIEŻA PARA")
     mode_tag = ("⬜ BEZ NIEB." if is_no_blue else "🔄 HYBRYDA") + f" | {pf_short}"
 
-    # Automatyczne czyszczenie starych wyników testów i odstępów po zmianie trybu
+    # Automatyczne czyszczenie cache wyników po zmianie trybu lub filtra
     curr_cfg_sig = f"{active_mode}|{active_pf}"
-    if st.session_state.get("v35_last_sig") != curr_cfg_sig:
-        for k_del in ["v35_t1_msg", "v35_t1_df", "v35_t2_msg", "v35_t2_df", "v35_gap_msg", "v35_gap_df"]:
+    if st.session_state.get("v36_last_sig") != curr_cfg_sig:
+        for k_del in ["v36_t1_msg", "v36_t1_df", "v36_t2_msg", "v36_t2_df", "v36_gap_msg", "v36_gap_df", "v36_xray_df", "v36_xray_details"]:
             st.session_state.pop(k_del, None)
-        st.session_state["v35_last_sig"] = curr_cfg_sig
+        st.session_state["v36_last_sig"] = curr_cfg_sig
 
     def get_zone(pos_nr):
         if pos_nr <= 7:
@@ -665,7 +670,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     def zone_badge(z_idx):
         return "🔵 Niska" if z_idx == 0 else ("🟡 Środek" if z_idx == 1 else "🟠 Wysoka")
 
-    def apply_selection_v35(sorted_cands, pair_mode="mixed_div"):
+    def apply_selection_v36(sorted_cands, pair_mode="mixed_div"):
         if pair_mode == "raw" or len(sorted_cands) < 5:
             return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(sorted_cands)]
 
@@ -695,7 +700,6 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
             if c2["in_p1"]: red_cnt += 1
             max_reds_top5 = 1
         else:
-            # mixed_div: #1 najlepszy kandydat, #2 inna strefa + max 1 🔴 w Parze #1+#2
             idx1 = 0
             c1 = sorted_cands[idx1]
             selected.append(c1); used_idx.add(idx1); zone_cnt[c1["zone"]] += 1
@@ -738,13 +742,12 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(selected)]
 
     # =================================================================
-    # SILNIK V35 (NAPRAWIONA DZIURA 68–77%, ŁAGODNE CHŁODZENIE 4x, STABILNE OKNO 5)
+    # SILNIK V36 (ZWRACA DODATKOWO raw_top2 DO NATYCHMIASTOWEGO RENTGENU!)
     # =================================================================
-    def build_scorer_v35(w_size, steps_back, engine_mode="hybrid", pair_mode="mixed_div"):
+    def build_scorer_v36(w_size, steps_back, engine_mode="hybrid", pair_mode="mixed_div"):
         earliest_needed = max(max(w_size, 15) - 1, total_draws - 1 - steps_back - max(w_size, 15) - 6)
         min_mode_thr = 3 if w_size >= 12 else 2
         use_blue = (engine_mode == "hybrid")
-        # Stabilizacja Okna 5 (node_scale 0.88 zamiast 1.05) + mocny balans dla Okna 7–8
         node_scale = 0.88 if w_size <= 6 else (0.95 if w_size <= 8 else (0.76 if w_size <= 10 else 0.62))
         base_scale = 0.96 if w_size <= 6 else (1.00 if w_size <= 8 else (1.10 if w_size <= 10 else 1.20))
         local_meta = {}
@@ -905,7 +908,6 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 is_exact_mode = (ball == mode_ball and mode_cnt >= min_mode_thr)
                 mode_str = f"🎯 Lider P{pos_nr:02d} (x{mode_cnt})" if is_exact_mode else ("⭐ W 'Najczęstszej'" if ball in all_modes_set_now else "-")
 
-                # FILAR 1: BAZA POZYCJI W OKNIE W + KOTWICA TAB.15
                 if 0.33 <= pw_rate <= 0.65:
                     pts_own_w = 22.0 + (pw_rel * 8.0)
                 elif pw_rate > 0.65:
@@ -916,7 +918,6 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 pts_w15_anchor = w15_ratio * (11.0 if w_size >= 10 else 9.0)
                 pillar_pos = (pts_own_w * base_scale) + pts_w15_anchor
 
-                # FILAR 2: WĘZEŁ + TABELA NIEBIESKA (WZMOCNIONY ŻYWY KWADRAT s_d1!)
                 m_col = blue_col_map.get(pos_nr, 0) if use_blue else 0
                 b_cnt = blue_hits[m_col] if use_blue else 0
                 b_rate = (b_cnt / denom_b) if use_blue else 0.0
@@ -958,7 +959,6 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                         pts_node = 0.0; path_str = "Brak ⬜ w 3 ost."
                     pillar_node = (pts_node * node_scale) + min(8.0, o_r3 * 2.6)
 
-                # FILAR 3: NAPRAWIONA DYNAMIKA KULI (ZAMKNIĘTA DZIURA 68–79% + PRZEWAGA +3 PKT DLA 🟢 ŚWIEŻYCH!)
                 is_overheated = (bf_rate >= 0.80)
                 is_long_streak = (streak_len >= 4)
                 is_hot_wave = (0.67 < bf_rate < 0.80)
@@ -1025,7 +1025,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                     "is_overheated": 1 if is_overheated else 0, "bt1_past": bt1_past,
                     "Pozycja": pos_label, "Strefa": zone_badge(z_id), "Liczba": ball,
                     "Typ": "🔴 z T-1" if in_p1 else "🟢 Świeża",
-                    "Score": final_score, "Status V35": verdict_str,
+                    "Score": final_score, "Status V36": verdict_str,
                     "⬜ Własne (okno i 15)": f"{pw_hits}/{trans_count} ({pw_rate*100:.0f}%) | 15: {w15_h}/{n15_trans_now}",
                     "🟦 Kolumna M": f"M.{m_col:02d}: {b_cnt}/{blue_steps} ({b_rate*100:.0f}%)" if use_blue else "-",
                     "Węzeł": path_str,
@@ -1034,9 +1034,10 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 })
 
             raw_candidates.sort(key=lambda x: (-x["Score"], x["is_overheated"], x["in_p1"], -x["pw_pct"], -x["b_pct"]))
-            final_cands = apply_selection_v35(raw_candidates, pair_mode=pair_mode)
+            raw_top2_balls = (int(raw_candidates[0]["Liczba"]), int(raw_candidates[1]["Liczba"]))
+            final_cands = apply_selection_v36(raw_candidates, pair_mode=pair_mode)
 
-            res = (final_cands, win_ball_freq, win_ball_t1_all, all_modes_set_now)
+            res = (final_cands, raw_top2_balls, win_ball_freq, win_ball_t1_all, all_modes_set_now)
             score_cache[t_idx] = res
 
             if return_df:
@@ -1048,38 +1049,115 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         return score_at_t
 
     def get_echo_candidates_at_t(scorer_fn, t_idx):
-        prev_cands, _, _, _ = scorer_fn(t_idx - 1, return_df=False)
+        prev_cands, _, _, _, _ = scorer_fn(t_idx - 1, return_df=False)
         actual_at_t = all_sets[t_idx]
         missed_pair = [c for c in prev_cands[:2] if c["Liczba"] not in actual_at_t]
         missed_rest = [c for c in prev_cands[2:5] if c["Liczba"] not in actual_at_t]
         return missed_pair, missed_rest
 
     # =================================================================
-    # FUNKCJA EWALUACJI CHRONOLOGICZNEJ + OBLICZANIE ODSTĘPÓW MIĘDZY PEŁNYMI 2/2!
+    # POMOCNICZA ANALIZA PRZERW DLA DOWOLNEJ SERII TRAFIEŃ (2/2, MIN. 1, TOP5 2+)
     # =================================================================
-    def eval_v35_with_gaps(w_sz, e_mode, p_mode, n_eval, with_echo=False):
-        sc = build_scorer_v35(w_sz, n_eval + 6, engine_mode=e_mode, pair_mode=p_mode)
+    def analyze_boolean_gaps(flags):
+        n = len(flags)
+        hit_indices = [i for i, f in enumerate(flags) if f]
+        runs = []
+        cur_start = None
+        for i, f in enumerate(flags):
+            if not f:
+                if cur_start is None:
+                    cur_start = i
+            else:
+                if cur_start is not None:
+                    runs.append((i - cur_start, cur_start, i - 1))
+                    cur_start = None
+        if cur_start is not None:
+            runs.append((n - cur_start, cur_start, n - 1))
+
+        if runs:
+            max_gap, max_start, max_end = max(runs, key=lambda x: (x[0], x[2]))
+        else:
+            max_gap, max_start, max_end = 0, None, None
+
+        if len(hit_indices) >= 2:
+            gaps_between = [hit_indices[j] - hit_indices[j - 1] - 1 for j in range(1, len(hit_indices))]
+            avg_gap = sum(gaps_between) / len(gaps_between)
+            avg_cycle = n / len(hit_indices)
+            sg = sorted(gaps_between)
+            mid = len(sg) // 2
+            med_gap = sg[mid] if len(sg) % 2 == 1 else (sg[mid - 1] + sg[mid]) / 2.0
+            back_to_back = sum(1 for g in gaps_between if g == 0)
+            curr_gap = (n - 1) - hit_indices[-1]
+        elif len(hit_indices) == 1:
+            avg_gap = float(max_gap)
+            avg_cycle = float(n)
+            med_gap = float(max_gap)
+            back_to_back = 0
+            curr_gap = (n - 1) - hit_indices[0]
+        else:
+            avg_gap = float(n)
+            avg_cycle = float(n)
+            med_gap = float(n)
+            back_to_back = 0
+            curr_gap = n
+
+        return {
+            "hits": len(hit_indices), "avg_gap": avg_gap, "avg_cycle": avg_cycle,
+            "max_gap": max_gap, "max_start": max_start, "max_end": max_end,
+            "med_gap": med_gap, "curr_gap": curr_gap, "back_to_back": back_to_back
+        }
+
+    def eval_v36_with_gaps(w_sz, e_mode, p_mode, n_eval, with_echo=False, collect_trace=False):
+        sc = build_scorer_v36(w_sz, n_eval + 6, engine_mode=e_mode, pair_mode=p_mode)
         p_any = p_both = t5_hits = t5_2p = s1_h = s2_h = s3_h = z0_5 = 0
         mix_any = mix_both = echo_tot = echo_hits = 0
-        hit_2z2_indices = []  # chronologiczne indeksy 0..n_eval-1, gdzie weszło pełne 2/2!
+
+        flags_2z2 = []
+        flags_any = []
+        flags_t5_2p = []
+        trace_recs = [] if collect_trace else None
 
         start_t = latest_idx - n_eval
         for chron_i in range(n_eval):
             t_c = start_t + chron_i
-            cands, _, _, _ = sc(t_c, return_df=False)
+            cands, raw_t2, _, _, _ = sc(t_c, return_df=False)
             nxt = all_sets[t_c + 1]
-            hf = [cands[k]["Liczba"] in nxt for k in range(5)]
+            t5_balls = [int(cands[k]["Liczba"]) for k in range(5)]
+            hf = [b in nxt for b in t5_balls]
             hc = sum(1 for x in hf if x)
+
+            is_any = hf[0] or hf[1]
+            is_2z2 = hf[0] and hf[1]
+            is_t5_2p = (hc >= 2)
+            flags_any.append(is_any)
+            flags_2z2.append(is_2z2)
+            flags_t5_2p.append(is_t5_2p)
+
             t5_hits += hc
             if hc == 0: z0_5 += 1
-            if hc >= 2: t5_2p += 1
+            if is_t5_2p: t5_2p += 1
             if hf[0]: s1_h += 1
             if hf[1]: s2_h += 1
             if hf[2]: s3_h += 1
-            if hf[0] or hf[1]: p_any += 1
-            if hf[0] and hf[1]:
-                p_both += 1
-                hit_2z2_indices.append(chron_i)
+            if is_any: p_any += 1
+            if is_2z2: p_both += 1
+
+            if collect_trace:
+                raw_2z2 = (raw_t2[0] in nxt) and (raw_t2[1] in nxt)
+                esc_to_3 = (not is_2z2) and ((hf[0] and hf[2]) or (hf[1] and hf[2]))
+                trace_recs.append({
+                    "t_c": t_c,
+                    "t5_balls": t5_balls,
+                    "hf": hf,
+                    "hc": hc,
+                    "is_any": is_any,
+                    "is_2z2": is_2z2,
+                    "raw_t2": raw_t2,
+                    "raw_2z2": raw_2z2,
+                    "esc_to_3": esc_to_3,
+                    "rep_cnt": repeats_series[t_c]
+                })
+
             if with_echo:
                 mp, mr = get_echo_candidates_at_t(sc, t_c)
                 for cm in mp:
@@ -1091,115 +1169,192 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 if m1 or m2: mix_any += 1
                 if m1 and m2: mix_both += 1
 
-        # Obliczenie dokładnych odstępów (przerw bez 2/2) między kolejnymi pełnymi trafieniami 2/2
-        if len(hit_2z2_indices) >= 2:
-            gaps_between = [hit_2z2_indices[j] - hit_2z2_indices[j - 1] - 1 for j in range(1, len(hit_2z2_indices))]
-            lead_gap = hit_2z2_indices[0]
-            curr_gap = (n_eval - 1) - hit_2z2_indices[-1]
-            avg_gap = sum(gaps_between) / len(gaps_between)
-            avg_cycle = n_eval / len(hit_2z2_indices)
-            max_gap = max(gaps_between + [lead_gap, curr_gap])
-            sg = sorted(gaps_between)
-            mid = len(sg) // 2
-            med_gap = sg[mid] if len(sg) % 2 == 1 else (sg[mid - 1] + sg[mid]) / 2.0
-            back_to_back = sum(1 for g in gaps_between if g == 0)
-        elif len(hit_2z2_indices) == 1:
-            lead_gap = hit_2z2_indices[0]
-            curr_gap = (n_eval - 1) - hit_2z2_indices[0]
-            avg_gap = float(max(lead_gap, curr_gap))
-            avg_cycle = float(n_eval)
-            max_gap = max(lead_gap, curr_gap)
-            med_gap = avg_gap
-            back_to_back = 0
-        else:
-            curr_gap = n_eval
-            avg_gap = float(n_eval)
-            avg_cycle = float(n_eval)
-            max_gap = n_eval
-            med_gap = float(n_eval)
-            back_to_back = 0
+        g_2z2 = analyze_boolean_gaps(flags_2z2)
+        g_any = analyze_boolean_gaps(flags_any)
+        g_t5 = analyze_boolean_gaps(flags_t5_2p)
 
         return {
             "p_any": p_any, "p_both": p_both, "t5_hits": t5_hits, "t5_2p": t5_2p,
             "s1_h": s1_h, "s2_h": s2_h, "s3_h": s3_h, "z0_5": z0_5,
             "mix_any": mix_any, "mix_both": mix_both, "echo_tot": echo_tot, "echo_hits": echo_hits,
-            "avg_gap": avg_gap, "avg_cycle": avg_cycle, "max_gap": max_gap,
-            "med_gap": med_gap, "curr_gap": curr_gap, "back_to_back": back_to_back
+            "g_2z2": g_2z2, "g_any": g_any, "g_t5": g_t5,
+            "avg_gap": g_2z2["avg_gap"], "avg_cycle": g_2z2["avg_cycle"],
+            "max_gap": g_2z2["max_gap"], "med_gap": g_2z2["med_gap"],
+            "curr_gap": g_2z2["curr_gap"], "back_to_back": g_2z2["back_to_back"],
+            "flags_2z2": flags_2z2, "trace": trace_recs
         }
 
     # =================================================================
-    # 📏 NOWY DEDYKOWANY MODUŁ: ANALIZA ODSTĘPÓW MIĘDZY PEŁNYMI TRAFIENIAMI 2/2 (CAŁA BAZA, OKNA 5–15)
+    # 🩻 NOWY MODUŁ: PEŁNE ODSTĘPY (2/2, MIN.1, TOP5 2+) + RENTGEN NAJDŁUŻSZEJ PRZERWY (OKNA 5–15)
     # =================================================================
     ab_max = max(30, total_draws - 55)
-    with st.expander(f"📏 ANALIZA ODSTĘPÓW MIĘDZY TRAFIENIAMI 2/2 — Zakresy (5,6,7,8,9,10,12,15) na całej bazie ({ab_max} gier!)", expanded=True):
+    with st.expander(f"🩻 PEŁNE ODSTĘPY & RENTGEN NAJDŁUŻSZEJ PRZERWY — Wszystkie 8 Zakresów (5–15) na bazie {ab_max} gier!", expanded=True):
         st.caption(
-            f"Sprawdź dla aktywnego trybu (**{mode_tag}**) na wszystkich **{ab_max}** losowaniach w bazie: "
-            "ile wynosi **średni odstęp**, **maksymalny odstęp (najdłuższa seria bez 2/2)**, **mediana** oraz **ile gier minęło od ostatniego 2/2 właśnie teraz**."
+            f"Prześwietla wszystkie **{ab_max}** losowań w trybie **{mode_tag}**: porównuje maksymalne przerwy dla **`2/2`**, **`Min. 1 z pary`** "
+            "oraz **`TOP 5: 2+`**, a poniżej robi pełny **Rentgen rekordowej suszy bez `2/2`** dla każdego z 8 okien (co wtedy wypadało w Keno, w `TOP 5`, w trybie Surowym i w sąsiednich oknach)."
         )
         run_gaps_btn = st.button(
-            f"📏 Policz Odstępy między trafieniami 2/2 dla wszystkich 8 zakresów ({ab_max} gier, {mode_tag})",
+            f"🩻 Uruchom Pełne Odstępy + Rentgen Najdłuższych Przerw (Wszystkie 8 Zakresów | {ab_max} gier)",
             type="primary",
             use_container_width=True,
-            key="v35_btn_gaps_all"
+            key="v36_btn_gaps_xray"
         )
 
         if run_gaps_btn:
-            prog_g = st.progress(0, text=f"Liczę odstępy między trafieniami 2/2 na {ab_max} losowaniach dla okien 5–15...")
-            gap_rows = []
+            prog_g = st.progress(0, text=f"Liczę pełne odstępy i zbieram dane do Rentgena dla 8 okien ({ab_max} gier)...")
+            all_evals = {}
             for idx_w, w_val in enumerate(all_windows):
-                d = eval_v35_with_gaps(w_val, active_mode, active_pf, ab_max, with_echo=False)
-                pb_pct = ((d["p_any"] + d["p_both"]) / (ab_max * 2.0)) * 100.0
-                gap_rows.append({
-                    f"Zakres ({mode_tag})": f"Okno {w_val}",
-                    "raw_both": d["p_both"],
-                    "raw_max": d["max_gap"],
-                    "raw_avg": d["avg_gap"],
-                    "Pełne 2/2 (liczba i %)": f"{d['p_both']}x ({d['p_both']/ab_max*100:.2f}%)",
-                    "Śr. odstęp (przerwa bez 2/2)": f"{d['avg_gap']:.1f} gier",
-                    "Średnio co ile losowań": f"co {d['avg_cycle']:.1f} los.",
-                    "MAX odstęp (rekord bez 2/2)": f"{d['max_gap']} gier",
-                    "Mediana przerwy": f"{d['med_gap']:.1f} gier",
-                    "Teraz bez 2/2": f"{d['curr_gap']} gier",
-                    "2/2 pod rząd (0 przerwy)": f"{d['back_to_back']}x",
-                    "Para #1+#2 (na 1 kulę)": f"{pb_pct:.2f}%"
-                })
+                all_evals[w_val] = eval_v36_with_gaps(w_val, active_mode, active_pf, ab_max, with_echo=False, collect_trace=True)
                 prog_g.progress((idx_w + 1) / len(all_windows))
             prog_g.empty()
 
-            best_both_row = max(gap_rows, key=lambda r: (r["raw_both"], -r["raw_max"]))
-            best_safe_row = min(gap_rows, key=lambda r: (r["raw_max"], r["raw_avg"]))
+            # 1) Tabela główna odstępów: 2/2 + Min. 1 z pary + TOP 5 (2+)
+            gap_rows = []
+            for w_val in all_windows:
+                d = all_evals[w_val]
+                g2, g1, g5 = d["g_2z2"], d["g_any"], d["g_t5"]
+                pb_pct = ((d["p_any"] + d["p_both"]) / (ab_max * 2.0)) * 100.0
+                gap_rows.append({
+                    f"Zakres ({mode_tag})": f"Okno {w_val}",
+                    "raw_both": d["p_both"], "raw_max2": g2["max_gap"], "raw_avg2": g2["avg_gap"],
+                    "Pełne 2/2 (%)": f"{d['p_both']}x ({d['p_both']/ab_max*100:.2f}%)",
+                    "2/2: Śr. / Med. / MAX": f"{g2['avg_gap']:.1f}g / {g2['med_gap']:.0f}g / MAX {g2['max_gap']}g",
+                    "2/2 teraz": f"{g2['curr_gap']}g",
+                    "Min. 1 z pary: Śr. / MAX": f"{g1['avg_gap']:.1f}g / MAX {g1['max_gap']}g (teraz {g1['curr_gap']}g)",
+                    "TOP 5 (2+): Śr. / MAX": f"{g5['avg_gap']:.1f}g / MAX {g5['max_gap']}g (teraz {g5['curr_gap']}g)",
+                    "Para #1+#2 /kulę": f"{pb_pct:.2f}%"
+                })
+
+            best_both_row = max(gap_rows, key=lambda r: (r["raw_both"], -r["raw_max2"]))
+            best_safe_row = min(gap_rows, key=lambda r: (r["raw_max2"], r["raw_avg2"]))
 
             gap_rows.append({
-                f"Zakres ({mode_tag})": "🎲 Teoria losowa Keno (2/2 = 7,87%)",
-                "raw_both": 0, "raw_max": 999, "raw_avg": 999,
-                "Pełne 2/2 (liczba i %)": f"~{ab_max*0.0787:.0f}x (7.87%)",
-                "Śr. odstęp (przerwa bez 2/2)": "11.7 gier",
-                "Średnio co ile losowań": "co 12.7 los.",
-                "MAX odstęp (rekord bez 2/2)": "~60–75 gier (oczek.)",
-                "Mediana przerwy": "8.0 gier",
-                "Teraz bez 2/2": "-",
-                "2/2 pod rząd (0 przerwy)": f"~{ab_max*0.0787*0.0787:.0f}x",
-                "Para #1+#2 (na 1 kulę)": "28.57%"
+                f"Zakres ({mode_tag})": "🎲 Teoria losowa Keno (20/70)",
+                "raw_both": 0, "raw_max2": 999, "raw_avg2": 999,
+                "Pełne 2/2 (%)": f"~{ab_max*0.0787:.0f}x (7.87%)",
+                "2/2: Śr. / Med. / MAX": "11.7g / 8g / ~60–75g",
+                "2/2 teraz": "-",
+                "Min. 1 z pary: Śr. / MAX": "1.0g / ~9–11g",
+                "TOP 5 (2+): Śr. / MAX": "1.3g / ~10–13g",
+                "Para #1+#2 /kulę": "28.57%"
             })
 
-            st.session_state["v35_gap_df"] = pd.DataFrame(gap_rows).drop(columns=["raw_both", "raw_max", "raw_avg"])
-            st.session_state["v35_gap_msg"] = (
-                f"📏 **PODSUMOWANIE ODSTĘPÓW 2/2 ({ab_max} gier | {mode_tag}):** "
-                f"Najwięcej trafień `2/2` i najkrótsza średnia przerwa: **{best_both_row[f'Zakres ({mode_tag})']}** "
-                f"(**{best_both_row['Pełne 2/2 (liczba i %)']}**, śr. odstęp: **{best_both_row['Śr. odstęp (przerwa bez 2/2)']}**, max: **{best_both_row['MAX odstęp (rekord bez 2/2)']}**) | "
-                f"Najniższy rekordowy odstęp (najmniejsze ryzyko długiej suszy): **{best_safe_row[f'Zakres ({mode_tag})']}** "
-                f"(MAX tylko **{best_safe_row['MAX odstęp (rekord bez 2/2)']}**, śr.: **{best_safe_row['Śr. odstęp (przerwa bez 2/2)']}**)."
+            # 2) Tabela Rentgena Najdłuższej Przerwy bez 2/2 dla każdego z 8 zakresów
+            xray_rows = []
+            xray_details_by_win = {}
+            short_win_set = {5, 6, 7, 8}
+
+            for w_val in all_windows:
+                d = all_evals[w_val]
+                g2 = d["g_2z2"]
+                tr = d["trace"]
+                ms, me = g2["max_start"], g2["max_end"]
+                if ms is None or me is None or g2["max_gap"] == 0:
+                    continue
+
+                d_len = me - ms + 1
+                sub_tr = tr[ms : me + 1]
+                start_draw_num = int(all_ids[sub_tr[0]["t_c"] + 1])
+                end_draw_num = int(all_ids[sub_tr[-1]["t_c"] + 1])
+
+                drought_avg_rep = sum(r["rep_cnt"] for r in sub_tr) / d_len
+                rep_diff = drought_avg_rep - avg_global_rep
+                cnt_1z2 = sum(1 for r in sub_tr if r["is_any"])
+                cnt_0z5 = sum(1 for r in sub_tr if r["hc"] == 0)
+                cnt_2p5 = sum(1 for r in sub_tr if r["hc"] >= 2)
+                cnt_esc3 = sum(1 for r in sub_tr if r["esc_to_3"])
+                cnt_raw_2z2 = sum(1 for r in sub_tr if r["raw_2z2"])
+
+                # Ile razy w tym DOKŁADNYM przedziale trafiły 2/2 pozostałe okna?
+                other_counts = {}
+                for ow in all_windows:
+                    if ow == w_val:
+                        continue
+                    other_counts[ow] = sum(1 for ci in range(ms, me + 1) if all_evals[ow]["flags_2z2"][ci])
+                best_ow = max(other_counts.items(), key=lambda x: x[1])
+                short_others_sum = sum(v for k, v in other_counts.items() if k in short_win_set)
+                any_other_games = sum(
+                    1 for ci in range(ms, me + 1)
+                    if any(all_evals[ow]["flags_2z2"][ci] for ow in all_windows if ow != w_val)
+                )
+
+                # Diagnoza głównej przyczyny suszy
+                causes = []
+                if drought_avg_rep <= avg_global_rep - 0.35:
+                    causes.append("📉 Susza powtórek w Keno")
+                if cnt_raw_2z2 >= 2 and active_pf != "raw":
+                    causes.append(f"🛡️ Filtr rozbił {cnt_raw_2z2}x 2/2")
+                if cnt_esc3 >= max(3, int(d_len * 0.08)):
+                    causes.append(f"➡️ {cnt_esc3}x uciekło na Typ #3")
+                if not causes:
+                    causes.append("🎲 Naturalna wariancja 2/2")
+
+                xray_rows.append({
+                    "Okno": f"Okno {w_val}",
+                    "MAX przerwa 2/2": f"{d_len} gier",
+                    "Zakres losowań (T+1)": f"#{start_draw_num} ➔ #{end_draw_num}",
+                    "Śr. powtórek Keno": f"{drought_avg_rep:.2f} ({rep_diff:+.2f})",
+                    "Trafienia 1/2 w suszy": f"{cnt_1z2}/{d_len} ({cnt_1z2/d_len*100:.0f}%)",
+                    "TOP 5: 2+/5 | 0/5": f"2+: {cnt_2p5}x | 0/5: {cnt_0z5}x",
+                    "Uciekło na #3 (1+3/2+3)": f"{cnt_esc3}x",
+                    "Surowy miał 2/2": f"{cnt_raw_2z2}x" if active_pf != "raw" else "— (tryb Surowy)",
+                    "Inne okna trafiły 2/2": f"Lider O.{best_ow[0]}: {best_ow[1]}x | W {any_other_games} grach (krótkie: {short_others_sum}x)",
+                    "Główny wniosek": " | ".join(causes)
+                })
+
+                # Zapisujemy szczegóły losowanie po losowaniu do natychmiastowego podglądu
+                det_rows = []
+                for offset_i, r in enumerate(sub_tr):
+                    ci = ms + offset_i
+                    tc = r["t_c"]
+                    t5b, hf = r["t5_balls"], r["hf"]
+                    other_hit_wins = [f"O.{ow}" for ow in all_windows if ow != w_val and all_evals[ow]["flags_2z2"][ci]]
+                    det_rows.append({
+                        "Lp": offset_i + 1,
+                        "Losowanie (T+1)": f"#{all_ids[tc + 1]} ({all_times[tc + 1]})",
+                        "Powt. Keno": r["rep_cnt"],
+                        "Para #1+#2": f"{t5b[0]:02d}{'🟩' if hf[0] else ''} + {t5b[1]:02d}{'🟩' if hf[1] else ''}",
+                        "Typ #3 / #4 / #5": f"{t5b[2]:02d}{'🟩' if hf[2] else ''} | {t5b[3]:02d}{'🟩' if hf[3] else ''} | {t5b[4]:02d}{'🟩' if hf[4] else ''}",
+                        "TOP 5": f"{r['hc']}/5",
+                        "Surowy #1+#2": f"{r['raw_t2'][0]:02d}+{r['raw_t2'][1]:02d}" + (" ✅2/2!" if r["raw_2z2"] else ""),
+                        "Które inne okno trafiło 2/2?": ", ".join(other_hit_wins) if other_hit_wins else "—"
+                    })
+                xray_details_by_win[w_val] = pd.DataFrame(det_rows)
+
+            st.session_state["v36_gap_df"] = pd.DataFrame(gap_rows).drop(columns=["raw_both", "raw_max2", "raw_avg2"])
+            st.session_state["v36_xray_df"] = pd.DataFrame(xray_rows)
+            st.session_state["v36_xray_details"] = xray_details_by_win
+            st.session_state["v36_gap_msg"] = (
+                f"📏 **PODSUMOWANIE ({ab_max} gier | {mode_tag}):** "
+                f"Najwięcej `2/2`: **{best_both_row[f'Zakres ({mode_tag})']}** ({best_both_row['Pełne 2/2 (%)']}, {best_both_row['2/2: Śr. / Med. / MAX']}) | "
+                f"Najniższy rekord przerwy `2/2`: **{best_safe_row[f'Zakres ({mode_tag})']}** ({best_safe_row['2/2: Śr. / Med. / MAX']}). "
+                f"Zwróć uwagę na kolumny **Min. 1 z pary** i **TOP 5 (2+)** — tam maksymalne przerwy to zaledwie kilka-kilkanaście gier!"
             )
 
-        if "v35_gap_msg" in st.session_state:
-            st.success(st.session_state["v35_gap_msg"])
-        if "v35_gap_df" in st.session_state:
-            st.dataframe(st.session_state["v35_gap_df"], hide_index=True, use_container_width=True)
+        if "v36_gap_msg" in st.session_state:
+            st.success(st.session_state["v36_gap_msg"])
+        if "v36_gap_df" in st.session_state:
+            st.markdown("##### 📊 A. Porównanie odstępów dla 3 progów trafień (`2/2` vs `Min. 1 z pary` vs `TOP 5: 2+`)")
+            st.dataframe(st.session_state["v36_gap_df"], hide_index=True, use_container_width=True)
+        if "v36_xray_df" in st.session_state:
+            st.markdown("##### 🩻 B. Rentgen Najdłuższej Przerwy bez `2/2` (co się wtedy działo w każdym z 8 zakresów)")
+            st.dataframe(st.session_state["v36_xray_df"], hide_index=True, use_container_width=True)
+        if "v36_xray_details" in st.session_state and st.session_state["v36_xray_details"]:
+            avail_w = list(st.session_state["v36_xray_details"].keys())
+            sel_xray_w = st.radio(
+                "🔍 Podgląd losowanie po losowaniu dla rekordowej przerwy wybranego okna:",
+                options=avail_w,
+                index=avail_w.index(7) if 7 in avail_w else 0,
+                format_func=lambda x: f"Okno {x}",
+                horizontal=True,
+                key="v36_xray_detail_pick"
+            )
+            st.dataframe(st.session_state["v36_xray_details"][sel_xray_w], hide_index=True, use_container_width=True, height=340)
 
     # =================================================================
-    # 🔬 PANEL TESTÓW A/B V35 (Z ODSTĘPAMI 2/2 TAKŻE W TEŚCIE 2!)
+    # 🔬 PANEL TESTÓW A/B V36
     # =================================================================
-    with st.expander(f"🔬 TESTY A/B V35 (Cała baza: {ab_max} gier — porównaj strategie i wszystkie 8 okien!)", expanded=False):
+    with st.expander(f"🔬 TESTY A/B V36 (Cała baza: {ab_max} gier — porównaj strategie i wszystkie 8 okien!)", expanded=False):
         ab_len_opts = [x for x in [100, 250, 500] if x < ab_max] + [ab_max]
 
         c_ab1, c_ab2 = st.columns([1.05, 1.15])
@@ -1208,30 +1363,30 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 "📊 Liczba losowań w teście:",
                 options=ab_len_opts, index=len(ab_len_opts) - 1,
                 format_func=lambda x: f"Cała baza ({x})" if x == ab_max else f"{x} gier",
-                horizontal=True, key="v35_ab_len"
+                horizontal=True, key="v36_ab_len"
             )
         with c_ab2:
             ab_win = st.radio(
                 "⚙️ Okno do Testu 1:",
                 options=all_windows, index=all_windows.index(7),
-                horizontal=True, key="v35_ab_win"
+                horizontal=True, key="v36_ab_win"
             )
 
         b_t1, b_t2 = st.columns(2)
         with b_t1:
-            run_t1 = st.button(f"🚀 Test 1: Mieszana vs Surowy vs Świeże vs Echo ({ab_len}g, O.{ab_win})", type="primary", use_container_width=True, key="v35_btn_t1")
+            run_t1 = st.button(f"🚀 Test 1: Mieszana vs Surowy vs Świeże vs Echo ({ab_len}g, O.{ab_win})", type="primary", use_container_width=True, key="v36_btn_t1")
         with b_t2:
-            run_t2 = st.button(f"📊 Test 2: Wszystkie 8 Okien [{mode_tag}] ({ab_len}g)", use_container_width=True, key="v35_btn_t2")
+            run_t2 = st.button(f"📊 Test 2: Wszystkie 8 Okien [{mode_tag}] ({ab_len}g)", use_container_width=True, key="v36_btn_t2")
 
         if run_t1:
-            prog = st.progress(0, text=f"Porównuję strategie V35 na {ab_len} losowaniach (Okno {ab_win})...")
-            r_mix_div = eval_v35_with_gaps(ab_win, active_mode, "mixed_div", ab_len, with_echo=True)
+            prog = st.progress(0, text=f"Porównuję strategie V36 na {ab_len} losowaniach (Okno {ab_win})...")
+            r_mix_div = eval_v36_with_gaps(ab_win, active_mode, "mixed_div", ab_len, with_echo=True)
             prog.progress(0.30)
-            r_raw = eval_v35_with_gaps(ab_win, active_mode, "raw", ab_len)
+            r_raw = eval_v36_with_gaps(ab_win, active_mode, "raw", ab_len)
             prog.progress(0.60)
-            r_fresh = eval_v35_with_gaps(ab_win, active_mode, "fresh_pair", ab_len)
+            r_fresh = eval_v36_with_gaps(ab_win, active_mode, "fresh_pair", ab_len)
             prog.progress(0.85)
-            r_alt = eval_v35_with_gaps(ab_win, "no_blue" if active_mode == "hybrid" else "hybrid", "mixed_div", ab_len)
+            r_alt = eval_v36_with_gaps(ab_win, "no_blue" if active_mode == "hybrid" else "hybrid", "mixed_div", ab_len)
             prog.progress(1.0)
             prog.empty()
 
@@ -1242,15 +1397,15 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                     f"Strategia (Okno {ab_win})": lbl,
                     "raw_pb": pb_pct, "raw_pa": d["p_any"] / ab_len * 100.0,
                     "Para #1+#2 (na 1 kulę)": f"{pb_pct:.2f}% ({pb}/{ab_len*2})",
-                    "Min. 1 z pary": f"{d['p_any']/ab_len*100:.1f}% ({d['p_any']}/{ab_len})",
+                    "Min. 1 z pary": f"{d['p_any']/ab_len*100:.1f}% (MAX {d['g_any']['max_gap']}g)",
                     "Pełne 2/2": f"{d['p_both']/ab_len*100:.2f}% ({d['p_both']}x)",
                     "Odstęp 2/2 (Śr. / MAX)": f"{d['avg_gap']:.1f}g / max {d['max_gap']}g",
                     "#1 / #2 / #3": f"{d['s1_h']/ab_len*100:.1f}% / {d['s2_h']/ab_len*100:.1f}% / {d['s3_h']/ab_len*100:.1f}%",
                     "TOP 5: 0/5 | 2+": f"0/5: {d['z0_5']/ab_len*100:.1f}% | 2+: {d['t5_2p']/ab_len*100:.1f}%"
                 }
 
-            alt_lbl = "⬜ Bez Nieb. V35: Mieszana Para" if active_mode == "hybrid" else "🔄 Hybryda V35: Mieszana Para"
-            curr_lbl = "🔄 Hybryda V35" if active_mode == "hybrid" else "⬜ Bez Nieb. V35"
+            alt_lbl = "⬜ Bez Nieb. V36: Mieszana Para" if active_mode == "hybrid" else "🔄 Hybryda V36: Mieszana Para"
+            curr_lbl = "🔄 Hybryda V36" if active_mode == "hybrid" else "⬜ Bez Nieb. V36"
             rows_t1 = [
                 mk_row(f"🛡️ {curr_lbl}: Mieszana Para (2 strefy)", r_mix_div),
                 mk_row(f"📋 {curr_lbl}: Surowy Ranking", r_raw),
@@ -1272,12 +1427,12 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
             rows_t1.append({
                 f"Strategia (Okno {ab_win})": "🎲 Losowy wybór (teoria Keno 20/70)",
                 "raw_pb": 28.57, "raw_pa": 49.28,
-                "Para #1+#2 (na 1 kulę)": "28.57% (baza)", "Min. 1 z pary": "49.28% (baza)",
+                "Para #1+#2 (na 1 kulę)": "28.57% (baza)", "Min. 1 z pary": "49.28% (~9-11g)",
                 "Pełne 2/2": "7.87% (baza)", "Odstęp 2/2 (Śr. / MAX)": "11.7g / ~60-75g",
                 "#1 / #2 / #3": "28.6% / 28.6% / 28.6%", "TOP 5: 0/5 | 2+": "0/5: 17.5% | 2+: 44.4%"
             })
-            st.session_state["v35_t1_df"] = pd.DataFrame(rows_t1).drop(columns=["raw_pb", "raw_pa"])
-            st.session_state["v35_t1_msg"] = (
+            st.session_state["v36_t1_df"] = pd.DataFrame(rows_t1).drop(columns=["raw_pb", "raw_pa"])
+            st.session_state["v36_t1_msg"] = (
                 f"🏆 **WYNIK TESTU 1 ({ab_len} gier, Okno {ab_win}):** **{best_t1[f'Strategia (Okno {ab_win})']}** — "
                 f"Para na 1 kulę: **{best_t1['Para #1+#2 (na 1 kulę)']}** ({best_t1['raw_pb'] - 28.57:+.2f} pkt proc. vs losowe `28.57%`) | "
                 f"Pełne 2/2: **{best_t1['Pełne 2/2']}** | Odstęp 2/2: **{best_t1['Odstęp 2/2 (Śr. / MAX)']}**."
@@ -1287,31 +1442,31 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
             prog = st.progress(0, text=f"Testuję wszystkie 8 okien [{mode_tag}] na {ab_len} grach...")
             rows_t2 = []
             for idx_w, w_val in enumerate(all_windows):
-                d = eval_v35_with_gaps(w_val, active_mode, active_pf, ab_len)
+                d = eval_v36_with_gaps(w_val, active_mode, active_pf, ab_len)
                 pb = d["p_any"] + d["p_both"]
                 pb_pct = (pb / (ab_len * 2.0)) * 100.0
                 rows_t2.append({
                     f"Okno ({mode_tag})": f"Okno {w_val}", "raw_pb": pb_pct,
                     "Para #1+#2 (na 1 kulę)": f"{pb_pct:.2f}% ({pb}/{ab_len*2})",
-                    "Min. 1 z pary": f"{d['p_any']/ab_len*100:.1f}% ({d['p_any']}/{ab_len})",
+                    "Min. 1 z pary": f"{d['p_any']/ab_len*100:.1f}% (MAX {d['g_any']['max_gap']}g)",
                     "Pełne 2/2": f"{d['p_both']/ab_len*100:.2f}% ({d['p_both']}x)",
                     "Odstęp 2/2 (Śr. / MAX)": f"{d['avg_gap']:.1f}g / max {d['max_gap']}g",
                     "#1 / #2 / #3": f"{d['s1_h']/ab_len*100:.1f}% / {d['s2_h']/ab_len*100:.1f}% / {d['s3_h']/ab_len*100:.1f}%",
-                    "TOP 5: 2+ traf.": f"{d['t5_2p']/ab_len*100:.1f}% ({d['t5_2p']})"
+                    "TOP 5: 2+ traf.": f"{d['t5_2p']/ab_len*100:.1f}% (MAX {d['g_t5']['max_gap']}g)"
                 })
                 prog.progress((idx_w + 1) / len(all_windows))
             prog.empty()
             rows_t2.sort(key=lambda x: -x["raw_pb"])
-            st.session_state["v35_t2_df"] = pd.DataFrame(rows_t2).drop(columns=["raw_pb"])
-            st.session_state["v35_t2_msg"] = (
+            st.session_state["v36_t2_df"] = pd.DataFrame(rows_t2).drop(columns=["raw_pb"])
+            st.session_state["v36_t2_msg"] = (
                 f"🏆 **NAJLEPSZE OKNO NA {ab_len} GRACH ({mode_tag}):** **{rows_t2[0][f'Okno ({mode_tag})']}** — "
                 f"Para #1+#2: **{rows_t2[0]['Para #1+#2 (na 1 kulę)']}** | Pełne 2/2: **{rows_t2[0]['Pełne 2/2']}** | Odstęp 2/2: **{rows_t2[0]['Odstęp 2/2 (Śr. / MAX)']}**."
             )
 
-        if "v35_t1_msg" in st.session_state: st.success(st.session_state["v35_t1_msg"])
-        if "v35_t1_df" in st.session_state: st.dataframe(st.session_state["v35_t1_df"], hide_index=True, use_container_width=True)
-        if "v35_t2_msg" in st.session_state: st.info(st.session_state["v35_t2_msg"])
-        if "v35_t2_df" in st.session_state: st.dataframe(st.session_state["v35_t2_df"], hide_index=True, use_container_width=True)
+        if "v36_t1_msg" in st.session_state: st.success(st.session_state["v36_t1_msg"])
+        if "v36_t1_df" in st.session_state: st.dataframe(st.session_state["v36_t1_df"], hide_index=True, use_container_width=True)
+        if "v36_t2_msg" in st.session_state: st.info(st.session_state["v36_t2_msg"])
+        if "v36_t2_df" in st.session_state: st.dataframe(st.session_state["v36_t2_df"], hide_index=True, use_container_width=True)
 
     # =================================================================
     # OBLICZENIE WSZYSTKICH 8 OKIEN (5–15) — PREKALKULACJA POD 40 LOSOWAŃ
@@ -1323,9 +1478,9 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     consensus_score = defaultdict(float)
 
     for w_val in all_windows:
-        sc = build_scorer_v35(w_val, max(eval_long, max_table_bt) + 6, engine_mode=active_mode, pair_mode=active_pf)
+        sc = build_scorer_v36(w_val, max(eval_long, max_table_bt) + 6, engine_mode=active_mode, pair_mode=active_pf)
         win_scorers[w_val] = sc
-        cands_now, _, _, _ = sc(latest_idx, return_df=False)
+        cands_now, _, _, _, _ = sc(latest_idx, return_df=False)
         t5_now = cands_now[:5]
         win_live_top5[w_val] = t5_now
 
@@ -1341,7 +1496,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
 
         for step_i in range(eval_long):
             t_s = latest_idx - 1 - step_i
-            cands_s, _, _, _ = sc(t_s, return_df=False)
+            cands_s, _, _, _, _ = sc(t_s, return_df=False)
             nxt = all_sets[t_s + 1]
             hf = [cands_s[k]["Liczba"] in nxt for k in range(5)]
             hc = sum(1 for x in hf if x)
@@ -1393,8 +1548,6 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     w1, w2 = win_summary[best_win], win_summary[second_win]
 
     # PASEK PULSU POWTÓREK
-    repeats_series = [len(all_sets[i].intersection(all_sets[i + 1])) for i in range(total_draws - 1)]
-    avg_global_rep = sum(repeats_series) / max(1, len(repeats_series))
     last1_rep = repeats_series[-1]
     last3_avg = sum(repeats_series[-3:]) / 3.0
     pulse_html = []
@@ -1415,7 +1568,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         unsafe_allow_html=True
     )
 
-    # GŁÓWNY PANEL TYPÓW V35
+    # GŁÓWNY PANEL TYPÓW V36
     c_b1, c_b2, c_b3 = consensus_cnt[w1["b1"]], consensus_cnt[w1["b2"]], consensus_cnt[w1["b3"]]
     is_3rd_ok = (w1["s_hits_30"][2] >= 10 and w1["s3"] >= 60.0 and c_b3 >= 3)
 
@@ -1434,14 +1587,14 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     sorted_cons = sorted(consensus_cnt.items(), key=lambda x: (-x[1], -consensus_score[x[0]]))[:5]
     cons_str = " &nbsp;|&nbsp; ".join(f"<b>{b:02d}</b> ({cnt}/8 okn.)" for b, cnt in sorted_cons)
 
-    hero_v35_html = (
+    hero_v36_html = (
         f"<div style='background: linear-gradient(135deg, rgba(14, 48, 35, 0.98) 0%, rgba(9, 28, 21, 0.99) 100%); "
         f"border: 3px solid #ffd166; border-radius: 14px; padding: 16px 20px; margin-bottom: 12px; "
         f"box-shadow: 0 6px 20px rgba(255, 209, 102, 0.22); font-family: sans-serif;'>"
         f"<div style='display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; background:rgba(0,0,0,0.55); "
         f"border:2px solid #00e676; border-radius:9px; padding:10px 16px; margin-bottom:14px;'>"
         f"<div style='font-size:16px; font-weight:900; color:#00e676;'>"
-        f"🎯 TYPY V35 [{mode_tag}] NA: <span style='color:#fff; background:#e63946; padding:3px 10px; border-radius:6px; font-size:18px;'>#{target_draw_id} (godz. {target_time_str})</span>"
+        f"🎯 TYPY V36 [{mode_tag}] NA: <span style='color:#fff; background:#e63946; padding:3px 10px; border-radius:6px; font-size:18px;'>#{target_draw_id} (godz. {target_time_str})</span>"
         f"</div>"
         f"<div style='font-size:13px; color:#ffd166; font-weight:bold;'>"
         f"🏆 Lider: <b>OKNO {best_win}</b> (Para #1+#2 w 30g: <b>{w1['p_any_30']}/30 = {w1['p_any_30']/eval_long*100:.0f}%</b>, 2/2: <b>{w1['p_both_30']}x</b>, śr./kulę: <b>{w1['ball_pct_30']:.1f}%</b> | 10g: <b>{w1['p_any_10']}/10</b>)"
@@ -1468,7 +1621,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         f"</div>"
         f"</div>"
     )
-    st.markdown(hero_v35_html, unsafe_allow_html=True)
+    st.markdown(hero_v36_html, unsafe_allow_html=True)
 
     # KOMPAKTOWY PASEK RADARU OPÓŹNIEŃ ECHO T+2 + MIKS
     best_sc = win_scorers[best_win]
@@ -1478,7 +1631,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         t_s = latest_idx - 1 - st_i
         nxt = all_sets[t_s + 1]
         mp_s, mr_s = get_echo_candidates_at_t(best_sc, t_s)
-        c_now_s, _, _, _ = best_sc(t_s, return_df=False)
+        c_now_s, _, _, _, _ = best_sc(t_s, return_df=False)
         for cm in mp_s:
             echo_30_tot += 1
             if cm["Liczba"] in nxt: echo_30_hits += 1
@@ -1508,7 +1661,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     )
 
     # TABELA 1: ZESTAWIENIE 8 NIEZALEŻNYCH OKIEN (5–15)
-    st.subheader(f"📊 1. Zestawienie Niezależnych Okien (5–15) — Skuteczność V35 na #{target_draw_id}")
+    st.subheader(f"📊 1. Zestawienie Niezależnych Okien (5–15) — Skuteczność V36 na #{target_draw_id}")
     win_rows = []
     for r_i, w_val in enumerate(ranked_windows):
         wi, t5_w = win_summary[w_val], win_live_top5[w_val]
@@ -1574,13 +1727,13 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         auto_lbl = "⭐ Auto (Lider)"
         sel_w_opt = st.radio(
             f"⚙️ Okno dla Tabeli nr 2 (⭐ Auto = Okno {best_win}):",
-            options=[auto_lbl] + all_windows, index=0, horizontal=True, key="v35_det_win"
+            options=[auto_lbl] + all_windows, index=0, horizontal=True, key="v36_det_win"
         )
         detail_win = best_win if sel_w_opt == auto_lbl else int(sel_w_opt)
     with c_s2:
         detail_bt = st.radio(
             "🧪 Historia w Tabeli nr 2 (losowań):",
-            options=[10, 20, 30, 40], index=3, horizontal=True, key="v35_det_bt"
+            options=[10, 20, 30, 40], index=3, horizontal=True, key="v36_det_bt"
         )
 
     det_scorer = win_scorers[detail_win]
@@ -1648,7 +1801,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     pair_bt_any = pair_bt_both = 0
     for st_i in range(detail_bt):
         t_s = latest_idx - 1 - st_i
-        cands_s, _, _, _ = det_scorer(t_s, return_df=False)
+        cands_s, _, _, _, _ = det_scorer(t_s, return_df=False)
         nxt = all_sets[t_s + 1]
         t5_s, t8_s = cands_s[:5], cands_s[:8]
         mp_s, _ = get_echo_candidates_at_t(det_scorer, t_s)
@@ -1720,7 +1873,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         </tr>
         """)
 
-    st.markdown(f"### 📋 2. Tabela Główna V35 (Okno {detail_win} | **{mode_tag}**) — na **#{target_draw_id} ({target_time_str})**")
+    st.markdown(f"### 📋 2. Tabela Główna V36 (Okno {detail_win} | **{mode_tag}**) — na **#{target_draw_id} ({target_time_str})**")
 
     pair_bt_ball_pct = ((pair_bt_any + pair_bt_both) / (detail_bt * 2.0)) * 100.0
     st.caption(
@@ -1777,7 +1930,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
             "Liczba": st.column_config.NumberColumn("Kula", width="small"),
             "Typ": st.column_config.TextColumn("Wejście", width="small"),
             "Score": st.column_config.ProgressColumn("Siła (Score)", format="%.1f pkt", min_value=0, max_value=100),
-            "Status V35": st.column_config.TextColumn("Status V35", width="medium"),
+            "Status V36": st.column_config.TextColumn("Status V36", width="medium"),
             "⬜ Własne (okno i 15)": st.column_config.TextColumn(f"⬜ Własne ({detail_win} i 15)", width="medium"),
             "Węzeł": st.column_config.TextColumn("Węzeł", width="medium"),
             "Fala Kuli": st.column_config.TextColumn("Fala Kuli", width="medium"),
@@ -1786,7 +1939,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         if not is_no_blue:
             col_cfg["🟦 Kolumna M"] = st.column_config.TextColumn(f"🟦 Kolumna M ({detail_win})", width="medium")
 
-        st.dataframe(df_disp, column_config=col_cfg, hide_index=True, use_container_width=True, height=520, key="v35_rank_tbl")
+        st.dataframe(df_disp, column_config=col_cfg, hide_index=True, use_container_width=True, height=520, key="v36_rank_tbl")
 
     with col_r4:
         st.markdown(f"#### 🔥 4. Najczęściej losowane kule w oknie {detail_win}")
@@ -1808,7 +1961,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         df_hot = pd.DataFrame(hot_rows).sort_values(
             by=["t1_r", "f_r", "in_r"], ascending=[False, False, False], kind="mergesort"
         ).head(25).drop(columns=["f_r", "t1_r", "in_r"])
-        st.dataframe(df_hot, hide_index=True, use_container_width=True, height=520, key="v35_hot_tbl")
+        st.dataframe(df_hot, hide_index=True, use_container_width=True, height=520, key="v36_hot_tbl")
 
-# Wywołanie modułu V35:
+# Wywołanie modułu V36:
 render_prediction_algorithm(df, default_window=7, default_blue_win=7, default_backtest=40)
