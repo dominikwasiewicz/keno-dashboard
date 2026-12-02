@@ -583,7 +583,7 @@ def render_prediction_algorithm(df_full, default_window=15, default_backtest=100
     st.divider()
     st.header("🧠 Algorytm Wskazujący Następne Trafienia V5 (Liderzy Tabeli Niebieskiej 🟦 + Węzły ⬜/🔴 + 'Najczęstsza')")
 
-    pred_options = [ 07, 10, 12, 15, 20, 25, 30, 50]
+    pred_options = [10, 12, 15, 20, 25, 30, 50]
     bt_options = [30, 50, 100, 150, 200]
 
     if "pred_win_saved" not in st.session_state:
