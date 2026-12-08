@@ -1308,6 +1308,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
         </div>
     </div>
     """
+    decision_card_html = " ".join(line.strip() for line in decision_card_html.splitlines())
     st.markdown(decision_card_html, unsafe_allow_html=True)
 
     # =================================================================
