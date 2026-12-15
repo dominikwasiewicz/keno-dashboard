@@ -575,29 +575,499 @@ render_keno_section(section_id=1, default_top_val=20)
 
 
 # =====================================================================
-# MODUŁ ALGORYTMU PREDYKCYJNEGO V40 (TRYB DECYZYJNY — 1 JASNA KARTA: 3 LICZBY / 3 PARY):
-# 1) JEDNA CZYTELNA "🎯 KARTA DECYZYJNA" NA SAMEJ GÓRZE — ZERO ZGADYWANIA, KTÓRYM OKNEM GRAĆ!
-# 2) WYGŁADZONA KOLUMNA NIEBIESKA (MIN. 12 KROKÓW) — KONIEC Z SZUMEM 1/7 vs 4/7 W KRÓTKICH OKNACH
-# 3) PULA "🎯 AUTO (5–9)" OCENIANA BEZPOŚREDNIO POD TRAFIENIA 3 LICZB (2+/3 ORAZ PEŁNE 3/3)
-# 4) WSZYSTKIE TABELE DIAGNOSTYCZNE SCHOWANE W ZWINIĘTYCH ZAKŁADKACH POD GŁÓWNYM WIDOKIEM
+# MODUŁ V40.2 MOBILE (PEŁNY UKŁAD PIONOWY + ODŚWIEŻANIE + WSPÓLNY SILNIK O.7)
+# Zastąp tym kodem wszystko od początku modułu V40 aż do samego końca app.py.
 # =====================================================================
+import math
 from collections import defaultdict, Counter
 from itertools import combinations
 from datetime import datetime, timedelta
+try:
+    from zoneinfo import ZoneInfo
+except Exception:
+    ZoneInfo = None
 
-def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, default_backtest=40):
-    st.divider()
 
+# =====================================================================
+# WSPÓLNY SILNIK V40 (UŻYWANY JEDNOCZEŚNIE PRZEZ DECYZJĘ I ARENĘ)
+# =====================================================================
+def _get_zone(pos_nr):
+    if pos_nr <= 7:
+        return 0
+    elif pos_nr <= 14:
+        return 1
+    return 2
+
+
+def _zone_badge(z_idx):
+    return "🔵 Niska" if z_idx == 0 else ("🟡 Środek" if z_idx == 1 else "🟠 Wysoka")
+
+
+def _apply_selection_v40(sorted_cands, pair_mode="mixed_div"):
+    if pair_mode == "raw" or len(sorted_cands) < 5:
+        return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(sorted_cands)]
+
+    selected = []
+    used_idx = set()
+    zone_cnt = [0, 0, 0]
+    red_cnt = 0
+
+    def pick_first(pred_fn):
+        for idx, c in enumerate(sorted_cands):
+            if idx not in used_idx and pred_fn(c):
+                return idx
+        return None
+
+    if pair_mode == "fresh_pair":
+        idx1 = pick_first(lambda c: not c["in_p1"])
+        if idx1 is None:
+            idx1 = 0
+        c1 = sorted_cands[idx1]
+        selected.append(c1); used_idx.add(idx1); zone_cnt[c1["zone"]] += 1
+        if c1["in_p1"]:
+            red_cnt += 1
+
+        idx2 = pick_first(lambda c: (not c["in_p1"]) and c["zone"] != c1["zone"])
+        if idx2 is None:
+            idx2 = pick_first(lambda c: not c["in_p1"])
+        if idx2 is None:
+            idx2 = pick_first(lambda c: True)
+        c2 = sorted_cands[idx2]
+        selected.append(c2); used_idx.add(idx2); zone_cnt[c2["zone"]] += 1
+        if c2["in_p1"]:
+            red_cnt += 1
+        max_reds_top5 = 1
+    else:
+        idx1 = 0
+        c1 = sorted_cands[idx1]
+        selected.append(c1); used_idx.add(idx1); zone_cnt[c1["zone"]] += 1
+        if c1["in_p1"]:
+            red_cnt += 1
+
+        idx2 = pick_first(lambda c: c["zone"] != c1["zone"] and (red_cnt == 0 or not c["in_p1"]))
+        if idx2 is None:
+            idx2 = pick_first(lambda c: red_cnt == 0 or not c["in_p1"])
+        if idx2 is None:
+            idx2 = pick_first(lambda c: c["zone"] != c1["zone"])
+        if idx2 is None:
+            idx2 = pick_first(lambda c: True)
+        c2 = sorted_cands[idx2]
+        selected.append(c2); used_idx.add(idx2); zone_cnt[c2["zone"]] += 1
+        if c2["in_p1"]:
+            red_cnt += 1
+        max_reds_top5 = 2
+
+    missing_z = [z for z in (0, 1, 2) if zone_cnt[z] == 0]
+    best_rem_sc = max(c["Score"] for i, c in enumerate(sorted_cands) if i not in used_idx)
+    idx3 = None
+    if missing_z:
+        mz = missing_z[0]
+        idx3 = pick_first(
+            lambda c: c["zone"] == mz
+            and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"])
+            and c["Score"] >= best_rem_sc - 10.0
+        )
+    if idx3 is None:
+        idx3 = pick_first(lambda c: zone_cnt[c["zone"]] < 2 and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"]))
+    if idx3 is None:
+        idx3 = pick_first(lambda c: True)
+    c3 = sorted_cands[idx3]
+    selected.append(c3); used_idx.add(idx3); zone_cnt[c3["zone"]] += 1
+    if c3["in_p1"]:
+        red_cnt += 1
+
+    while len(selected) < 5:
+        idx_n = pick_first(lambda c: zone_cnt[c["zone"]] < 2 and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"]))
+        if idx_n is None:
+            idx_n = pick_first(lambda c: zone_cnt[c["zone"]] < 2)
+        if idx_n is None:
+            idx_n = pick_first(lambda c: True)
+        cn = sorted_cands[idx_n]
+        selected.append(cn); used_idx.add(idx_n); zone_cnt[cn["zone"]] += 1
+        if cn["in_p1"]:
+            red_cnt += 1
+
+    for idx, c in enumerate(sorted_cands):
+        if idx not in used_idx:
+            selected.append(c)
+
+    return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(selected)]
+
+
+def build_v40_scorer(all_lists, all_sets, w_size, earliest_eval_idx, engine_mode="hybrid", pair_mode="mixed_div"):
+    total_draws = len(all_lists)
+    blue_eval_len = max(w_size, 12)
+    earliest_needed = max(max(w_size, 15) - 1, earliest_eval_idx - max(w_size, 15) - 16)
+    min_mode_thr = 3 if w_size >= 12 else 2
+    use_blue = (engine_mode == "hybrid")
+    node_scale = 0.88 if w_size <= 6 else (0.95 if w_size <= 8 else (0.78 if w_size <= 10 else 0.62))
+    base_scale = 0.96 if w_size <= 6 else (1.00 if w_size <= 8 else (1.08 if w_size <= 10 else 1.18))
+    local_meta = {}
+
+    for t_i in range(earliest_needed, total_draws):
+        w_lists = all_lists[t_i - w_size + 1 : t_i + 1]
+        w_sets = all_sets[t_i - w_size + 1 : t_i + 1]
+        n_trans = max(1, len(w_lists) - 1)
+        curr_l = all_lists[t_i]
+        next_s = all_sets[t_i + 1] if (t_i + 1 < total_draws) else set()
+
+        w15_lists = all_lists[max(0, t_i - 14) : t_i + 1]
+        w15_sets = all_sets[max(0, t_i - 14) : t_i + 1]
+        n15_trans = max(1, len(w15_lists) - 1)
+
+        white_hits_w = [0] * 21
+        white_hits_15 = [0] * 21
+        pos_modes = {}
+        all_modes_set = set()
+        pos_rank_tmp = []
+
+        for i in range(1, 21):
+            p_idx = i - 1
+            rw = sum(1 for k in range(n_trans) if w_lists[k][p_idx] in w_sets[k + 1])
+            white_hits_w[i] = rw
+            white_hits_15[i] = sum(1 for k in range(n15_trans) if w15_lists[k][p_idx] in w15_sets[k + 1])
+
+            cnts = Counter(w_lists[k][p_idx] for k in range(len(w_lists)))
+            m_cnt = max(cnts.values())
+            m_val = min(k for k, v in cnts.items() if v == m_cnt)
+            pos_modes[i] = (m_val, m_cnt)
+            if m_cnt >= min_mode_thr:
+                all_modes_set.add(m_val)
+
+            if use_blue:
+                pos_rank_tmp.append((rw, i, curr_l[p_idx]))
+
+        blue_col_for_pos = {}
+        blue_hit_by_col = {}
+        if use_blue:
+            pos_rank_tmp.sort(key=lambda x: (-x[0], x[1]))
+            for r_idx, (_, o_pos, b_val) in enumerate(pos_rank_tmp):
+                m_col = r_idx + 1
+                blue_col_for_pos[o_pos] = m_col
+                blue_hit_by_col[m_col] = (b_val in next_s) if (t_i + 1 < total_draws) else False
+
+        local_meta[t_i] = {
+            "white_hits_w": white_hits_w,
+            "white_hits_15": white_hits_15,
+            "n15_trans": n15_trans,
+            "pos_modes": pos_modes,
+            "all_modes_set": all_modes_set,
+            "blue_col_for_pos": blue_col_for_pos,
+            "blue_hit_by_col": blue_hit_by_col,
+        }
+
+    score_cache = {}
+
+    def score_at_t(t_idx, return_df=False):
+        if t_idx in score_cache and not return_df:
+            return score_cache[t_idx]
+
+        w_lists = all_lists[t_idx - w_size + 1 : t_idx + 1]
+        w_sets = all_sets[t_idx - w_size + 1 : t_idx + 1]
+        trans_count = max(1, len(w_lists) - 1)
+        curr_nums = all_lists[t_idx]
+
+        prev1_set = all_sets[t_idx - 1] if t_idx >= 1 else set()
+        prev2_set = all_sets[t_idx - 2] if t_idx >= 2 else set()
+        prev3_set = all_sets[t_idx - 3] if t_idx >= 3 else set()
+
+        meta_now = local_meta[t_idx]
+        white_w_now = meta_now["white_hits_w"]
+        white_15_now = meta_now["white_hits_15"]
+        n15_trans_now = meta_now["n15_trans"]
+        pos_modes_now = meta_now["pos_modes"]
+        all_modes_set_now = meta_now["all_modes_set"]
+        blue_col_map = meta_now["blue_col_for_pos"]
+        max_w_curr = max(white_w_now[1:]) if total_draws > 1 else 3
+        max_w15 = max(white_15_now[1:]) if total_draws > 1 else 5
+
+        sq1 = [False] * 21
+        sq2 = [False] * 21
+        sq3 = [False] * 21
+        if t_idx >= 1:
+            s0, l1 = all_sets[t_idx], all_lists[t_idx - 1]
+            for p in range(20):
+                if l1[p] in s0:
+                    sq1[p + 1] = True
+        if t_idx >= 2:
+            s1, l2 = all_sets[t_idx - 1], all_lists[t_idx - 2]
+            for p in range(20):
+                if l2[p] in s1:
+                    sq2[p + 1] = True
+        if t_idx >= 3:
+            s2, l3 = all_sets[t_idx - 2], all_lists[t_idx - 3]
+            for p in range(20):
+                if l3[p] in s2:
+                    sq3[p + 1] = True
+
+        blue_hits = [0] * 21
+        blue_r2 = [0] * 21
+        blue_steps = 0
+        prev1_blue = {}
+        prev2_blue = {}
+        if use_blue:
+            start_b = max(earliest_needed, t_idx - blue_eval_len)
+            for b_t in range(start_b, t_idx):
+                blue_steps += 1
+                bmap = local_meta[b_t]["blue_hit_by_col"]
+                is_r2 = (b_t >= t_idx - 2)
+                for mc in range(1, 21):
+                    if bmap.get(mc, False):
+                        blue_hits[mc] += 1
+                        if is_r2:
+                            blue_r2[mc] += 1
+            prev1_blue = local_meta[t_idx - 1]["blue_hit_by_col"] if (t_idx - 1) in local_meta else {}
+            prev2_blue = local_meta[t_idx - 2]["blue_hit_by_col"] if (t_idx - 2) in local_meta else {}
+
+        win_ball_freq = [0] * 71
+        win_ball_t1_all = [0] * 71
+        win_ball_t1_past = [0] * 71
+        for k_i, d_l in enumerate(w_lists):
+            nxt_ws = w_sets[k_i + 1] if k_i < trans_count else None
+            is_past_trans = (k_i < trans_count - 1)
+            for b in d_l:
+                win_ball_freq[b] += 1
+                if nxt_ws is not None and b in nxt_ws:
+                    win_ball_t1_all[b] += 1
+                    if is_past_trans:
+                        win_ball_t1_past[b] += 1
+
+        denom_b = max(1, blue_steps)
+        raw_candidates = []
+
+        for p_i in range(20):
+            pos_nr = p_i + 1
+            ball = curr_nums[p_i]
+            z_id = _get_zone(pos_nr)
+
+            pw_hits = white_w_now[pos_nr]
+            pw_rate = pw_hits / trans_count
+            pw_rel = pw_hits / max(1.0, float(max_w_curr))
+            w15_h = white_15_now[pos_nr]
+            w15_ratio = w15_h / max(1.0, float(max_w15))
+
+            s_d1, s_d2, s_d3 = sq1[pos_nr], sq2[pos_nr], sq3[pos_nr]
+            o_r3 = (1 if s_d1 else 0) + (1 if s_d2 else 0) + (1 if s_d3 else 0)
+            s_adj = (pos_nr > 1 and sq1[pos_nr - 1]) or (pos_nr < 20 and sq1[pos_nr + 1])
+
+            bf_win = win_ball_freq[ball]
+            bf_rate = bf_win / max(1, w_size)
+            bt1_all = win_ball_t1_all[ball]
+            bt1_past = win_ball_t1_past[ball]
+
+            in_p1 = (ball in prev1_set)
+            in_p2 = (ball in prev2_set)
+            in_p3 = (ball in prev3_set)
+            streak_len = 1 + (1 if in_p1 else 0) + (1 if (in_p1 and in_p2) else 0) + (1 if (in_p1 and in_p2 and in_p3) else 0)
+
+            mode_ball, mode_cnt = pos_modes_now[pos_nr]
+            is_exact_mode = (ball == mode_ball and mode_cnt >= min_mode_thr)
+            in_modes = (ball in all_modes_set_now)
+
+            m_col = blue_col_map.get(pos_nr, 0) if use_blue else 0
+            b_cnt = blue_hits[m_col] if use_blue else 0
+            b_rate = (b_cnt / denom_b) if use_blue else 0.0
+            b_u1 = prev1_blue.get(m_col, False) if use_blue else False
+            b_u2 = prev2_blue.get(m_col, False) if use_blue else False
+
+            is_super_leader = (
+                (use_blue and m_col == 1 and b_rate >= 0.45)
+                or ((not in_p1) and bt1_past >= 2 and (in_modes or is_exact_mode))
+            )
+
+            if 0.33 <= pw_rate <= 0.65:
+                pts_own_w = 22.0 + (pw_rel * 8.0)
+            elif pw_rate > 0.65:
+                pts_own_w = 23.0 + (pw_rel * 3.0)
+            else:
+                pts_own_w = (pw_rate / 0.33) * 19.0 + (pw_rel * 3.0)
+
+            pts_w15_anchor = w15_ratio * (11.0 if w_size >= 10 else 9.0)
+            pillar_pos = (pts_own_w * base_scale) + pts_w15_anchor
+
+            if use_blue:
+                if s_d1 and b_u1:
+                    pts_node = 15.5
+                elif s_d1:
+                    pts_node = 13.5
+                elif b_u1:
+                    pts_node = 11.5
+                elif s_d2 and b_u2:
+                    pts_node = 9.5
+                elif s_d2 or b_u2:
+                    pts_node = 6.5
+                elif s_adj:
+                    pts_node = 3.0
+                else:
+                    pts_node = 0.0
+
+                pts_blue = min(18.0, (b_rate / 0.50) * 15.5 + (2.5 if (m_col <= 6 and b_rate >= 0.30) else 0.0))
+                pillar_node = max(0.0, (pts_node * node_scale) + pts_blue - (3.5 if (s_d1 and s_d2 and s_d3) else 0.0))
+            else:
+                if s_d1 and s_d2 and s_d3:
+                    pts_node = 13.5
+                elif s_d1 and s_d2:
+                    pts_node = 18.0
+                elif s_d1:
+                    pts_node = 17.0
+                elif s_d2:
+                    pts_node = 11.5
+                elif s_d3:
+                    pts_node = 7.5
+                elif s_adj:
+                    pts_node = 4.0
+                else:
+                    pts_node = 0.0
+                pillar_node = (pts_node * node_scale) + min(8.0, o_r3 * 2.6)
+
+            is_overheated = (bf_rate >= 0.80)
+            is_long_streak = (streak_len >= 4)
+            is_hot_wave = (0.67 < bf_rate < 0.80)
+            is_golden_wave = (0.28 <= bf_rate <= 0.67) and (bt1_past >= 1 or bf_win >= 2)
+
+            if is_overheated:
+                pts_wave = -5.5; wave_tag = f"🌡️ {bf_win}/{w_size}"
+            elif is_long_streak:
+                pts_wave = 8.5 if is_super_leader else 6.0
+                wave_tag = f"🔥4x ({bf_win}/{w_size})"
+            elif is_hot_wave and not in_p1:
+                pts_wave = 16.5; wave_tag = f"🔥 {bf_win}/{w_size}"
+            elif is_hot_wave and in_p1:
+                pts_wave = 10.5; wave_tag = f"🔥 {bf_win}/{w_size}"
+            elif is_golden_wave and not in_p1:
+                pts_wave = 16.0; wave_tag = f"🎯 {bf_win}/{w_size}"
+            elif is_golden_wave and in_p1:
+                pts_wave = 13.0; wave_tag = f"🎯 {bf_win}/{w_size}"
+            elif not in_p1 and (s_d1 or pw_rate >= 0.40):
+                pts_wave = 13.5; wave_tag = "Mocna Poz."
+            elif in_p1 and (s_d1 or pw_rate >= 0.40):
+                pts_wave = 10.5; wave_tag = "Mocna Poz."
+            elif 0.20 <= bf_rate <= 0.67:
+                pts_wave = 9.5 if not in_p1 else 7.5
+                wave_tag = f"⚖️ {bf_win}/{w_size}"
+            else:
+                pts_wave = 6.0; wave_tag = f"🌱 {bf_win}/{w_size}"
+
+            pts_rep = min(9.5, bt1_past * 3.5 + (1.0 if (in_p1 and bt1_past >= 1) else 0.0))
+            pts_mode = 3.5 if is_exact_mode else (2.0 if in_modes else 0.0)
+            pillar_ball = pts_wave + pts_rep + pts_mode
+
+            cold_adj = 0.0
+            if not is_super_leader:
+                if o_r3 == 0 and (not use_blue or blue_r2[m_col] == 0):
+                    cold_adj -= 6.5
+                if w15_h <= 1 and n15_trans_now >= 12 and not s_d1:
+                    cold_adj -= 5.0
+
+            raw_total = (pillar_pos * (0.82 if use_blue else 0.90)) + pillar_node + pillar_ball + cold_adj
+            final_score = round(min(98.0, max(5.0, raw_total)), 1)
+
+            if is_super_leader:
+                verdict_str = "🛡️ Super-Lider"
+            elif is_overheated:
+                verdict_str = "🌡️ Przegrzana"
+            elif is_golden_wave and (s_d1 or (use_blue and b_u1)):
+                verdict_str = "💎 Złota+Kw."
+            elif use_blue and b_rate >= 0.40:
+                verdict_str = f"🟦 M.{m_col:02d} ({b_cnt}/{blue_steps})"
+            elif s_d1:
+                verdict_str = f"⬜ Kw. P{pos_nr:02d}"
+            elif cold_adj <= -6.5:
+                verdict_str = "❄️ Uśpiona"
+            else:
+                verdict_str = wave_tag
+
+            pos_label = f"P{pos_nr:02d}" if not use_blue else f"P{pos_nr:02d}|M.{m_col:02d}"
+            kula_badge = f"{'🔴' if in_p1 else '🟢'} {ball:02d}"
+            raw_candidates.append({
+                "pos_nr": pos_nr, "zone": z_id, "in_p1": in_p1, "blue_m": m_col,
+                "w15_hits": w15_h, "pw_pct": round(pw_rate * 100.0, 1), "b_pct": round(b_rate * 100.0, 1),
+                "is_overheated": 1 if is_overheated else 0, "bt1_past": bt1_past,
+                "is_super_leader": is_super_leader,
+                "Kula": ball, "Kula_lbl": kula_badge, "Poz.": pos_label,
+                "Strefa": _zone_badge(z_id),
+                "Typ": "🔴 T-1" if in_p1 else "🟢 Świeża",
+                "Score": final_score, "Status": verdict_str,
+            })
+
+        raw_candidates.sort(key=lambda x: (-x["Score"], x["is_overheated"], x["in_p1"], -x["pw_pct"], -x["b_pct"]))
+        raw_top2_balls = (int(raw_candidates[0]["Kula"]), int(raw_candidates[1]["Kula"]))
+        final_cands = _apply_selection_v40(raw_candidates, pair_mode=pair_mode)
+
+        res = (final_cands, raw_top2_balls, win_ball_freq, win_ball_t1_all, all_modes_set_now)
+        score_cache[t_idx] = res
+
+        if return_df:
+            df_c = pd.DataFrame(final_cands)
+            cols = ["Rank"] + [c for c in df_c.columns if c != "Rank"]
+            return df_c[cols], win_ball_freq, win_ball_t1_all, all_modes_set_now
+        return res
+
+    return score_at_t
+
+
+def _analyze_gaps(flags):
+    n = len(flags)
+    hit_indices = [i for i, f in enumerate(flags) if f]
+    max_gap = cur_gap = 0
+    for f in flags:
+        if not f:
+            cur_gap += 1
+            if cur_gap > max_gap:
+                max_gap = cur_gap
+        else:
+            cur_gap = 0
+    if len(hit_indices) >= 2:
+        gaps_between = [hit_indices[j] - hit_indices[j - 1] - 1 for j in range(1, len(hit_indices))]
+        avg_gap = sum(gaps_between) / len(gaps_between)
+        avg_cycle = n / len(hit_indices)
+        curr_gap = (n - 1) - hit_indices[-1]
+    elif len(hit_indices) == 1:
+        avg_gap = float(max_gap)
+        avg_cycle = float(n)
+        curr_gap = (n - 1) - hit_indices[0]
+    else:
+        avg_gap = float(n)
+        avg_cycle = float(n)
+        curr_gap = n
+    return {
+        "hits": len(hit_indices), "avg_gap": avg_gap, "avg_cycle": avg_cycle,
+        "max_gap": max_gap, "curr_gap": curr_gap,
+    }
+
+
+def _check_draw_freshness(last_time_str):
+    try:
+        t_last = datetime.strptime(last_time_str[-5:], "%H:%M")
+        t_target = t_last + timedelta(minutes=4)
+        target_str = t_target.strftime("%H:%M")
+    except Exception:
+        return "T+1", None, None
+
+    try:
+        now_pl = datetime.now(ZoneInfo("Europe/Warsaw")) if ZoneInfo is not None else datetime.now()
+        target_dt = now_pl.replace(hour=t_target.hour, minute=t_target.minute, second=0, microsecond=0)
+        diff_sec = (now_pl - target_dt).total_seconds()
+        if diff_sec < -12 * 3600:
+            target_dt -= timedelta(days=1)
+        elif diff_sec > 12 * 3600:
+            target_dt += timedelta(days=1)
+        delay_min = (now_pl - target_dt).total_seconds() / 60.0
+        return target_str, delay_min, now_pl.strftime("%H:%M")
+    except Exception:
+        return target_str, None, None
+
+
+# =====================================================================
+# ZAKŁADKA 1: DECYZJA V40.2 (DOMYŚLNIE STAŁE OKNO 7, PEŁNY PION)
+# =====================================================================
+def render_prediction_algorithm(df_full, shared_o7_live, shared_warmup):
     all_windows = [5, 6, 7, 8, 9, 10, 12, 15]
     core_windows = [5, 6, 7, 8, 9]
     short_windows = [5, 6, 7, 8]
     eval_long = 30
     eval_short = 10
     max_table_bt = 40
-
-    if len(df_full) < 90:
-        st.warning(f"Za mało danych w bazie ({len(df_full)}), aby uruchomić moduł V40 (wymagane min. 90 losowań).")
-        return
 
     all_lists = df_full["numbers_list"].tolist()
     all_sets = df_full["numbers_set"].tolist()
@@ -609,56 +1079,37 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     last_draw_id = int(all_ids[latest_idx])
     target_draw_id = last_draw_id + 1
     last_time_str = str(all_times[latest_idx]).strip()
-    try:
-        t_obj = datetime.strptime(last_time_str[-5:], "%H:%M")
-        target_time_str = (t_obj + timedelta(minutes=4)).strftime("%H:%M")
-    except Exception:
-        target_time_str = "T+1 (za 4 min)"
+    target_time_str, _, _ = _check_draw_freshness(last_time_str)
 
-    repeats_series = [len(all_sets[i].intersection(all_sets[i + 1])) for i in range(total_draws - 1)]
-    avg_global_rep = sum(repeats_series) / max(1, len(repeats_series))
-
-    st.header(f"🎯 Algorytm V40 — Decyzja na #{target_draw_id} (godz. {target_time_str})")
-
-    # =================================================================
-    # ZWINIĘTE USTAWIENIA ZAAWANSOWANE (DOMYŚLNIE ZWYCIĘSKA KONFIGURACJA)
-    # =================================================================
     mode_map = {
         "🔄 Hybryda (Tabela 1 + Niebieska 🟦)": "hybrid",
-        "⬜ Bez Tabeli Niebieskiej (Tabela 1 + Kule)": "no_blue",
+        "⬜ Bez Tabeli Niebieskiej": "no_blue",
     }
     pair_filter_map = {
-        "🛡️ Mieszana (2 strefy w #1+#2, max 1 🔴)": "mixed_div",
-        "📋 Surowy Ranking (bez filtrów)": "raw",
+        "🛡️ Mieszana (2 strefy, max 1 🔴)": "mixed_div",
+        "📋 Surowy Ranking": "raw",
         "🟢 Czyste Świeże (#1+#2 bez 🔴)": "fresh_pair",
     }
     leader_mode_map = {
-        "🎯 Auto Najlepsze (5–9) pod 3 liczby": "auto_5_9",
-        "🎯 Auto Krótkie (5–8)": "auto_5_8",
-        "📌 Stałe Okno 7": "pin_7",
+        "📌 Stałe Okno 7 (Domyślne)": "pin_7",
         "📌 Stałe Okno 9": "pin_9",
+        "🎯 Auto (5–9)": "auto_5_9",
+        "🎯 Auto (5–8)": "auto_5_8",
     }
 
-    with st.expander("⚙️ Ustawienia silnika (domyślnie: Hybryda | Mieszana | Auto 5–9 — nie musisz nic zmieniać)", expanded=False):
-        c_m1, c_m2, c_m3 = st.columns([0.95, 1.15, 1.10])
-        with c_m1:
-            selected_mode_label = st.radio(
-                "🎛️ Tryb silnika:",
-                options=list(mode_map.keys()),
-                index=0, horizontal=True, key="v40_engine_mode_radio"
-            )
-        with c_m2:
-            selected_pf_label = st.radio(
-                "🎯 Filtr rankingu:",
-                options=list(pair_filter_map.keys()),
-                index=0, horizontal=True, key="v40_pair_filter_radio"
-            )
-        with c_m3:
-            selected_leader_label = st.radio(
-                "🏆 Wybór okna:",
-                options=list(leader_mode_map.keys()),
-                index=0, horizontal=True, key="v40_leader_mode_radio"
-            )
+    with st.expander("⚙️ Ustawienia silnika (domyślnie: Hybryda | Mieszana | Stałe Okno 7)", expanded=False):
+        selected_mode_label = st.radio(
+            "🎛️ Tryb silnika:", options=list(mode_map.keys()),
+            index=0, horizontal=True, key="v402_engine_mode"
+        )
+        selected_pf_label = st.radio(
+            "🎯 Filtr rankingu:", options=list(pair_filter_map.keys()),
+            index=0, horizontal=True, key="v402_pair_filter"
+        )
+        selected_leader_label = st.radio(
+            "🏆 Wybór okna:", options=list(leader_mode_map.keys()),
+            index=0, horizontal=True, key="v402_leader_mode"
+        )
 
     active_mode = mode_map[selected_mode_label]
     active_pf = pair_filter_map[selected_pf_label]
@@ -668,425 +1119,11 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
     mode_tag = ("⬜ BEZ NIEB." if is_no_blue else "🔄 HYBRYDA") + f" | {pf_short}"
 
     curr_cfg_sig = f"{active_mode}|{active_pf}"
-    if st.session_state.get("v40_last_sig") != curr_cfg_sig:
-        for k_del in ["v40_sim_msg", "v40_sim_df", "v40_gap_msg", "v40_gap_df", "v40_xray_df", "v40_xray_details"]:
+    if st.session_state.get("v402_last_sig") != curr_cfg_sig:
+        for k_del in ["v402_sim_msg", "v402_sim_df"]:
             st.session_state.pop(k_del, None)
-        st.session_state["v40_last_sig"] = curr_cfg_sig
+        st.session_state["v402_last_sig"] = curr_cfg_sig
 
-    def get_zone(pos_nr):
-        if pos_nr <= 7:
-            return 0
-        elif pos_nr <= 14:
-            return 1
-        return 2
-
-    def zone_badge(z_idx):
-        return "🔵 Niska" if z_idx == 0 else ("🟡 Środek" if z_idx == 1 else "🟠 Wysoka")
-
-    # =================================================================
-    # SELEKCJA V40: TWARDY LIMIT MAX 1 🔴 W #1+#2 + PEŁNE 3 STREFY W TOP 3
-    # =================================================================
-    def apply_selection_v40(sorted_cands, pair_mode="mixed_div"):
-        if pair_mode == "raw" or len(sorted_cands) < 5:
-            return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(sorted_cands)]
-
-        selected = []
-        used_idx = set()
-        zone_cnt = [0, 0, 0]
-        red_cnt = 0
-
-        def pick_first(pred_fn):
-            for idx, c in enumerate(sorted_cands):
-                if idx not in used_idx and pred_fn(c):
-                    return idx
-            return None
-
-        if pair_mode == "fresh_pair":
-            idx1 = pick_first(lambda c: not c["in_p1"])
-            if idx1 is None: idx1 = 0
-            c1 = sorted_cands[idx1]
-            selected.append(c1); used_idx.add(idx1); zone_cnt[c1["zone"]] += 1
-            if c1["in_p1"]: red_cnt += 1
-
-            idx2 = pick_first(lambda c: (not c["in_p1"]) and c["zone"] != c1["zone"])
-            if idx2 is None: idx2 = pick_first(lambda c: not c["in_p1"])
-            if idx2 is None: idx2 = pick_first(lambda c: True)
-            c2 = sorted_cands[idx2]
-            selected.append(c2); used_idx.add(idx2); zone_cnt[c2["zone"]] += 1
-            if c2["in_p1"]: red_cnt += 1
-            max_reds_top5 = 1
-        else:
-            idx1 = 0
-            c1 = sorted_cands[idx1]
-            selected.append(c1); used_idx.add(idx1); zone_cnt[c1["zone"]] += 1
-            if c1["in_p1"]: red_cnt += 1
-
-            idx2 = pick_first(lambda c: c["zone"] != c1["zone"] and (red_cnt == 0 or not c["in_p1"]))
-            if idx2 is None: idx2 = pick_first(lambda c: red_cnt == 0 or not c["in_p1"])
-            if idx2 is None: idx2 = pick_first(lambda c: c["zone"] != c1["zone"])
-            if idx2 is None: idx2 = pick_first(lambda c: True)
-            c2 = sorted_cands[idx2]
-            selected.append(c2); used_idx.add(idx2); zone_cnt[c2["zone"]] += 1
-            if c2["in_p1"]: red_cnt += 1
-            max_reds_top5 = 2
-
-        missing_z = [z for z in (0, 1, 2) if zone_cnt[z] == 0]
-        best_rem_sc = max(c["Score"] for i, c in enumerate(sorted_cands) if i not in used_idx)
-        idx3 = None
-        if missing_z:
-            mz = missing_z[0]
-            idx3 = pick_first(
-                lambda c: c["zone"] == mz
-                and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"])
-                and c["Score"] >= best_rem_sc - 10.0
-            )
-        if idx3 is None:
-            idx3 = pick_first(lambda c: zone_cnt[c["zone"]] < 2 and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"]))
-        if idx3 is None:
-            idx3 = pick_first(lambda c: True)
-        c3 = sorted_cands[idx3]
-        selected.append(c3); used_idx.add(idx3); zone_cnt[c3["zone"]] += 1
-        if c3["in_p1"]: red_cnt += 1
-
-        while len(selected) < 5:
-            idx_n = pick_first(lambda c: zone_cnt[c["zone"]] < 2 and (red_cnt < max_reds_top5 or not c["in_p1"] or c["is_super_leader"]))
-            if idx_n is None: idx_n = pick_first(lambda c: zone_cnt[c["zone"]] < 2)
-            if idx_n is None: idx_n = pick_first(lambda c: True)
-            cn = sorted_cands[idx_n]
-            selected.append(cn); used_idx.add(idx_n); zone_cnt[cn["zone"]] += 1
-            if cn["in_p1"]: red_cnt += 1
-
-        for idx, c in enumerate(sorted_cands):
-            if idx not in used_idx:
-                selected.append(c)
-
-        return [dict(item, Rank=f"#{i + 1}") for i, item in enumerate(selected)]
-
-    # =================================================================
-    # SILNIK V40: WYGŁADZONA KOLUMNA NIEBIESKA (MIN. 12 KROKÓW!) + NAPRAWIONA GORĄCA FALA
-    # =================================================================
-    def build_scorer_v40(w_size, steps_back, engine_mode="hybrid", pair_mode="mixed_div"):
-        blue_eval_len = max(w_size, 12)  # NAPRAWA V40: min. 12 kroków dla kolumny M (koniec z szumem 1/7 vs 4/7!)
-        earliest_needed = max(max(w_size, 15) - 1, total_draws - 1 - steps_back - max(w_size, 15) - 16)
-        min_mode_thr = 3 if w_size >= 12 else 2
-        use_blue = (engine_mode == "hybrid")
-        node_scale = 0.88 if w_size <= 6 else (0.95 if w_size <= 8 else (0.78 if w_size <= 10 else 0.62))
-        base_scale = 0.96 if w_size <= 6 else (1.00 if w_size <= 8 else (1.08 if w_size <= 10 else 1.18))
-        local_meta = {}
-
-        for t_i in range(earliest_needed, total_draws):
-            w_lists = all_lists[t_i - w_size + 1 : t_i + 1]
-            w_sets = all_sets[t_i - w_size + 1 : t_i + 1]
-            n_trans = max(1, len(w_lists) - 1)
-            curr_l = all_lists[t_i]
-            next_s = all_sets[t_i + 1] if (t_i + 1 < total_draws) else set()
-
-            w15_lists = all_lists[max(0, t_i - 14) : t_i + 1]
-            w15_sets = all_sets[max(0, t_i - 14) : t_i + 1]
-            n15_trans = max(1, len(w15_lists) - 1)
-
-            white_hits_w = [0] * 21
-            white_hits_15 = [0] * 21
-            pos_modes = {}
-            all_modes_set = set()
-            pos_rank_tmp = []
-
-            for i in range(1, 21):
-                p_idx = i - 1
-                rw = sum(1 for k in range(n_trans) if w_lists[k][p_idx] in w_sets[k + 1])
-                white_hits_w[i] = rw
-                white_hits_15[i] = sum(1 for k in range(n15_trans) if w15_lists[k][p_idx] in w15_sets[k + 1])
-
-                cnts = Counter(w_lists[k][p_idx] for k in range(len(w_lists)))
-                m_cnt = max(cnts.values())
-                m_val = min(k for k, v in cnts.items() if v == m_cnt)
-                pos_modes[i] = (m_val, m_cnt)
-                if m_cnt >= min_mode_thr:
-                    all_modes_set.add(m_val)
-
-                if use_blue:
-                    pos_rank_tmp.append((rw, i, curr_l[p_idx]))
-
-            blue_col_for_pos = {}
-            blue_hit_by_col = {}
-            if use_blue:
-                pos_rank_tmp.sort(key=lambda x: (-x[0], x[1]))
-                for r_idx, (_, o_pos, b_val) in enumerate(pos_rank_tmp):
-                    m_col = r_idx + 1
-                    blue_col_for_pos[o_pos] = m_col
-                    blue_hit_by_col[m_col] = (b_val in next_s) if (t_i + 1 < total_draws) else False
-
-            local_meta[t_i] = {
-                "white_hits_w": white_hits_w,
-                "white_hits_15": white_hits_15,
-                "n15_trans": n15_trans,
-                "pos_modes": pos_modes,
-                "all_modes_set": all_modes_set,
-                "blue_col_for_pos": blue_col_for_pos,
-                "blue_hit_by_col": blue_hit_by_col
-            }
-
-        score_cache = {}
-
-        def score_at_t(t_idx, return_df=False):
-            if t_idx in score_cache and not return_df:
-                return score_cache[t_idx]
-
-            w_lists = all_lists[t_idx - w_size + 1 : t_idx + 1]
-            w_sets = all_sets[t_idx - w_size + 1 : t_idx + 1]
-            trans_count = max(1, len(w_lists) - 1)
-            curr_nums = all_lists[t_idx]
-
-            prev1_set = all_sets[t_idx - 1] if t_idx >= 1 else set()
-            prev2_set = all_sets[t_idx - 2] if t_idx >= 2 else set()
-            prev3_set = all_sets[t_idx - 3] if t_idx >= 3 else set()
-
-            meta_now = local_meta[t_idx]
-            white_w_now = meta_now["white_hits_w"]
-            white_15_now = meta_now["white_hits_15"]
-            n15_trans_now = meta_now["n15_trans"]
-            pos_modes_now = meta_now["pos_modes"]
-            all_modes_set_now = meta_now["all_modes_set"]
-            blue_col_map = meta_now["blue_col_for_pos"]
-            max_w_curr = max(white_w_now[1:]) if total_draws > 1 else 3
-            max_w15 = max(white_15_now[1:]) if total_draws > 1 else 5
-
-            sq1 = [False] * 21
-            sq2 = [False] * 21
-            sq3 = [False] * 21
-            if t_idx >= 1:
-                s0, l1 = all_sets[t_idx], all_lists[t_idx - 1]
-                for p in range(20):
-                    if l1[p] in s0: sq1[p + 1] = True
-            if t_idx >= 2:
-                s1, l2 = all_sets[t_idx - 1], all_lists[t_idx - 2]
-                for p in range(20):
-                    if l2[p] in s1: sq2[p + 1] = True
-            if t_idx >= 3:
-                s2, l3 = all_sets[t_idx - 2], all_lists[t_idx - 3]
-                for p in range(20):
-                    if l3[p] in s2: sq3[p + 1] = True
-
-            blue_hits = [0] * 21
-            blue_r2 = [0] * 21
-            blue_steps = 0
-            prev1_blue = {}
-            prev2_blue = {}
-            if use_blue:
-                start_b = max(earliest_needed, t_idx - blue_eval_len)
-                for b_t in range(start_b, t_idx):
-                    blue_steps += 1
-                    bmap = local_meta[b_t]["blue_hit_by_col"]
-                    is_r2 = (b_t >= t_idx - 2)
-                    for mc in range(1, 21):
-                        if bmap.get(mc, False):
-                            blue_hits[mc] += 1
-                            if is_r2: blue_r2[mc] += 1
-                prev1_blue = local_meta[t_idx - 1]["blue_hit_by_col"] if (t_idx - 1) in local_meta else {}
-                prev2_blue = local_meta[t_idx - 2]["blue_hit_by_col"] if (t_idx - 2) in local_meta else {}
-
-            win_ball_freq = [0] * 71
-            win_ball_t1_all = [0] * 71
-            win_ball_t1_past = [0] * 71
-            for k_i, d_l in enumerate(w_lists):
-                nxt_ws = w_sets[k_i + 1] if k_i < trans_count else None
-                is_past_trans = (k_i < trans_count - 1)
-                for b in d_l:
-                    win_ball_freq[b] += 1
-                    if nxt_ws is not None and b in nxt_ws:
-                        win_ball_t1_all[b] += 1
-                        if is_past_trans:
-                            win_ball_t1_past[b] += 1
-
-            denom_b = max(1, blue_steps)
-            raw_candidates = []
-
-            for p_i in range(20):
-                pos_nr = p_i + 1
-                ball = curr_nums[p_i]
-                z_id = get_zone(pos_nr)
-
-                pw_hits = white_w_now[pos_nr]
-                pw_rate = pw_hits / trans_count
-                pw_rel = pw_hits / max(1.0, float(max_w_curr))
-                w15_h = white_15_now[pos_nr]
-                w15_ratio = w15_h / max(1.0, float(max_w15))
-
-                s_d1, s_d2, s_d3 = sq1[pos_nr], sq2[pos_nr], sq3[pos_nr]
-                o_r3 = (1 if s_d1 else 0) + (1 if s_d2 else 0) + (1 if s_d3 else 0)
-                s_adj = (pos_nr > 1 and sq1[pos_nr - 1]) or (pos_nr < 20 and sq1[pos_nr + 1])
-
-                bf_win = win_ball_freq[ball]
-                bf_rate = bf_win / max(1, w_size)
-                bt1_all = win_ball_t1_all[ball]
-                bt1_past = win_ball_t1_past[ball]
-
-                in_p1 = (ball in prev1_set)
-                in_p2 = (ball in prev2_set)
-                in_p3 = (ball in prev3_set)
-                streak_len = 1 + (1 if in_p1 else 0) + (1 if (in_p1 and in_p2) else 0) + (1 if (in_p1 and in_p2 and in_p3) else 0)
-
-                mode_ball, mode_cnt = pos_modes_now[pos_nr]
-                is_exact_mode = (ball == mode_ball and mode_cnt >= min_mode_thr)
-                in_modes = (ball in all_modes_set_now)
-                mode_str = f"🎯 Lider P{pos_nr:02d} (x{mode_cnt})" if is_exact_mode else ("⭐ W 'Najczęstszej'" if in_modes else "-")
-
-                m_col = blue_col_map.get(pos_nr, 0) if use_blue else 0
-                b_cnt = blue_hits[m_col] if use_blue else 0
-                b_rate = (b_cnt / denom_b) if use_blue else 0.0
-                b_u1 = prev1_blue.get(m_col, False) if use_blue else False
-                b_u2 = prev2_blue.get(m_col, False) if use_blue else False
-
-                is_super_leader = (
-                    (use_blue and m_col == 1 and b_rate >= 0.45)
-                    or ((not in_p1) and bt1_past >= 2 and (in_modes or is_exact_mode))
-                )
-
-                # FILAR 1: BAZA POZYCJI
-                if 0.33 <= pw_rate <= 0.65:
-                    pts_own_w = 22.0 + (pw_rel * 8.0)
-                elif pw_rate > 0.65:
-                    pts_own_w = 23.0 + (pw_rel * 3.0)
-                else:
-                    pts_own_w = (pw_rate / 0.33) * 19.0 + (pw_rel * 3.0)
-
-                pts_w15_anchor = w15_ratio * (11.0 if w_size >= 10 else 9.0)
-                pillar_pos = (pts_own_w * base_scale) + pts_w15_anchor
-
-                # FILAR 2: WĘZEŁ + WYGŁADZONA TABELA NIEBIESKA (12–15 KROKÓW)
-                if use_blue:
-                    if s_d1 and b_u1:
-                        pts_node = 15.5; path_str = "⬜+🟦 Podwójny kwadrat w T-1"
-                    elif s_d1:
-                        pts_node = 13.5; path_str = "⬜ Biały kwadrat w T-1"
-                    elif b_u1:
-                        pts_node = 11.5; path_str = f"🟦 Niebieski kwadrat M.{m_col:02d}"
-                    elif s_d2 and b_u2:
-                        pts_node = 9.5; path_str = "⬜+🟦 Aktywna w T-2"
-                    elif s_d2 or b_u2:
-                        pts_node = 6.5; path_str = "Aktywna w T-2"
-                    elif s_adj:
-                        pts_node = 3.0; path_str = "⬜ Kwadrat obok"
-                    else:
-                        pts_node = 0.0; path_str = "Cisza w 2 ost."
-
-                    pts_blue = min(18.0, (b_rate / 0.50) * 15.5 + (2.5 if (m_col <= 6 and b_rate >= 0.30) else 0.0))
-                    pillar_node = max(0.0, (pts_node * node_scale) + pts_blue - (3.5 if (s_d1 and s_d2 and s_d3) else 0.0))
-                else:
-                    if s_d1 and s_d2 and s_d3:
-                        pts_node = 13.5; path_str = "⬜⬜⬜ 3x z rzędu (chłodzenie)"
-                    elif s_d1 and s_d2:
-                        pts_node = 18.0; path_str = "⬜⬜ Seria białych kwadratów"
-                    elif s_d1:
-                        pts_node = 17.0; path_str = "⬜ Biały kwadrat w T-1"
-                    elif s_d2:
-                        pts_node = 11.5; path_str = "⬜ Biały kwadrat w T-2"
-                    elif s_d3:
-                        pts_node = 7.5; path_str = "⬜ Biały kwadrat w T-3"
-                    elif s_adj:
-                        pts_node = 4.0; path_str = "⬜ Kwadrat obok"
-                    else:
-                        pts_node = 0.0; path_str = "Brak ⬜ w 3 ost."
-                    pillar_node = (pts_node * node_scale) + min(8.0, o_r3 * 2.6)
-
-                # FILAR 3: DYNAMIKA KULI
-                is_overheated = (bf_rate >= 0.80)
-                is_long_streak = (streak_len >= 4)
-                is_hot_wave = (0.67 < bf_rate < 0.80)
-                is_golden_wave = (0.28 <= bf_rate <= 0.67) and (bt1_past >= 1 or bf_win >= 2)
-
-                if is_overheated:
-                    pts_wave = -5.5; wave_tag = f"🌡️ Przegrzana ({bf_win}/{w_size})"
-                elif is_long_streak:
-                    pts_wave = 8.5 if is_super_leader else 6.0
-                    wave_tag = f"🔴🔥 Seria 4x ({bf_win}/{w_size})"
-                elif is_hot_wave and not in_p1:
-                    pts_wave = 16.5; wave_tag = f"🟢🔥 Świeża Gorąca ({bf_win}/{w_size})"
-                elif is_hot_wave and in_p1:
-                    pts_wave = 10.5; wave_tag = f"🔴🔥 Gorąca z T-1 ({bf_win}/{w_size})"
-                elif is_golden_wave and not in_p1:
-                    pts_wave = 16.0; wave_tag = f"🟢🎯 Świeża Złota Fala ({bf_win}/{w_size})"
-                elif is_golden_wave and in_p1:
-                    pts_wave = 13.0; wave_tag = f"🔴🎯 Fala z T-1 ({bf_win}/{w_size})"
-                elif not in_p1 and (s_d1 or pw_rate >= 0.40):
-                    pts_wave = 13.5; wave_tag = "🟢 Świeża na mocnej Poz."
-                elif in_p1 and (s_d1 or pw_rate >= 0.40):
-                    pts_wave = 10.5; wave_tag = "🔴 Powt. na mocnej Poz."
-                elif 0.20 <= bf_rate <= 0.67:
-                    pts_wave = 9.5 if not in_p1 else 7.5
-                    wave_tag = f"⚖️ Stabilna ({bf_win}/{w_size})"
-                else:
-                    pts_wave = 6.0; wave_tag = f"🌱 Nowa ({bf_win}/{w_size})"
-
-                pts_rep = min(9.5, bt1_past * 3.5 + (1.0 if (in_p1 and bt1_past >= 1) else 0.0))
-                pts_mode = 3.5 if is_exact_mode else (2.0 if in_modes else 0.0)
-                pillar_ball = pts_wave + pts_rep + pts_mode
-
-                cold_adj = 0.0
-                if not is_super_leader:
-                    if o_r3 == 0 and (not use_blue or blue_r2[m_col] == 0):
-                        cold_adj -= 6.5
-                    if w15_h <= 1 and n15_trans_now >= 12 and not s_d1:
-                        cold_adj -= 5.0
-
-                raw_total = (pillar_pos * (0.82 if use_blue else 0.90)) + pillar_node + pillar_ball + cold_adj
-                final_score = round(min(98.0, max(5.0, raw_total)), 1)
-
-                if is_super_leader:
-                    verdict_str = f"🛡️👑 Super-Lider ({'M.01' if (use_blue and m_col == 1 and b_rate >= 0.45) else f'🟢T+1:{bt1_past}x⭐'})"
-                elif is_overheated:
-                    verdict_str = f"🌡️ Przegrzana ({bf_win}/{w_size})"
-                elif is_long_streak:
-                    verdict_str = f"🔴🔥 Seria 4x ({bf_win}/{w_size})"
-                elif is_hot_wave and not in_p1:
-                    verdict_str = f"🟢🔥 Świeża Gorąca ({bf_win}/{w_size})"
-                elif is_hot_wave:
-                    verdict_str = f"🔥 Gorąca Fala ({bf_win}/{w_size})"
-                elif is_golden_wave and (s_d1 or (use_blue and b_u1)):
-                    verdict_str = f"💎 Złota Fala + Kwadrat P{pos_nr:02d}"
-                elif use_blue and b_rate >= 0.40:
-                    verdict_str = f"🟦👑 Lider M.{m_col:02d} ({b_cnt}/{blue_steps})"
-                elif s_d1:
-                    verdict_str = f"⬜ Żywy Kwadrat P{pos_nr:02d}"
-                elif pw_rate >= 0.40:
-                    verdict_str = f"🏆 Liderka Okna {w_size} ({pw_hits}/{trans_count})"
-                elif cold_adj <= -6.5:
-                    verdict_str = f"❄️ Uśpiona P{pos_nr:02d}"
-                else:
-                    verdict_str = wave_tag
-
-                pos_label = f"Poz. {pos_nr:02d}" if not use_blue else f"Poz. {pos_nr:02d} (🟦 M.{m_col:02d})"
-                raw_candidates.append({
-                    "pos_nr": pos_nr, "zone": z_id, "in_p1": in_p1, "blue_m": m_col,
-                    "w15_hits": w15_h, "pw_pct": round(pw_rate * 100.0, 1), "b_pct": round(b_rate * 100.0, 1),
-                    "is_overheated": 1 if is_overheated else 0, "bt1_past": bt1_past,
-                    "is_super_leader": is_super_leader,
-                    "Pozycja": pos_label, "Strefa": zone_badge(z_id), "Liczba": ball,
-                    "Typ": "🔴 z T-1" if in_p1 else "🟢 Świeża",
-                    "Score": final_score, "Status V40": verdict_str,
-                    "⬜ Własne (okno i 15)": f"{pw_hits}/{trans_count} ({pw_rate*100:.0f}%) | 15: {w15_h}/{n15_trans_now}",
-                    "🟦 Kolumna M (12+)": f"M.{m_col:02d}: {b_cnt}/{blue_steps} ({b_rate*100:.0f}%)" if use_blue else "-",
-                    "Węzeł": path_str,
-                    "Fala Kuli": f"{bf_win}/{w_size} ({bf_rate*100:.0f}%) | T+1: {bt1_all}x",
-                    "⭐ Najczęstsza": mode_str
-                })
-
-            raw_candidates.sort(key=lambda x: (-x["Score"], x["is_overheated"], x["in_p1"], -x["pw_pct"], -x["b_pct"]))
-            raw_top2_balls = (int(raw_candidates[0]["Liczba"]), int(raw_candidates[1]["Liczba"]))
-            final_cands = apply_selection_v40(raw_candidates, pair_mode=pair_mode)
-
-            res = (final_cands, raw_top2_balls, win_ball_freq, win_ball_t1_all, all_modes_set_now)
-            score_cache[t_idx] = res
-
-            if return_df:
-                df_c = pd.DataFrame(final_cands)
-                cols = ["Rank"] + [c for c in df_c.columns if c != "Rank"]
-                return df_c[cols], win_ball_freq, win_ball_t1_all, all_modes_set_now
-            return res
-
-        return score_at_t
-
-    # Ocena siły okna zoptymalizowana pod 3 liczby (2+/3 dublety + 3/3 + para #1+#2)
     def calc_top3_power(t3_chron, ph_chron):
         n_w = max(1, len(t3_chron))
         hits_2p_30 = sum(1 for x in t3_chron if x >= 2)
@@ -1104,322 +1141,205 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
             + (rec5_any * 0.6)
         )
 
-    def analyze_boolean_gaps(flags):
-        n = len(flags)
-        hit_indices = [i for i, f in enumerate(flags) if f]
-        runs = []
-        cur_start = None
-        for i, f in enumerate(flags):
-            if not f:
-                if cur_start is None:
-                    cur_start = i
-            else:
-                if cur_start is not None:
-                    runs.append((i - cur_start, cur_start, i - 1))
-                    cur_start = None
-        if cur_start is not None:
-            runs.append((n - cur_start, cur_start, n - 1))
-
-        if runs:
-            max_gap, max_start, max_end = max(runs, key=lambda x: (x[0], x[2]))
-        else:
-            max_gap, max_start, max_end = 0, None, None
-
-        if len(hit_indices) >= 2:
-            gaps_between = [hit_indices[j] - hit_indices[j - 1] - 1 for j in range(1, len(hit_indices))]
-            avg_gap = sum(gaps_between) / len(gaps_between)
-            avg_cycle = n / len(hit_indices)
-            sg = sorted(gaps_between)
-            mid = len(sg) // 2
-            med_gap = sg[mid] if len(sg) % 2 == 1 else (sg[mid - 1] + sg[mid]) / 2.0
-            back_to_back = sum(1 for g in gaps_between if g == 0)
-            curr_gap = (n - 1) - hit_indices[-1]
-        elif len(hit_indices) == 1:
-            avg_gap = float(max_gap)
-            avg_cycle = float(n)
-            med_gap = float(max_gap)
-            back_to_back = 0
-            curr_gap = (n - 1) - hit_indices[0]
-        else:
-            avg_gap = float(n)
-            avg_cycle = float(n)
-            med_gap = float(n)
-            back_to_back = 0
-            curr_gap = n
-
-        return {
-            "hits": len(hit_indices), "avg_gap": avg_gap, "avg_cycle": avg_cycle,
-            "max_gap": max_gap, "max_start": max_start, "max_end": max_end,
-            "med_gap": med_gap, "curr_gap": curr_gap, "back_to_back": back_to_back
-        }
-
-    # =================================================================
-    # OBLICZENIE OKIEN I WYBÓR JEDNEGO AKTYWNEGO OKNA DECYZYJNEGO
-    # =================================================================
+    live_earliest = max(35, latest_idx - max_table_bt - 2)
     win_scorers = {}
     win_summary = {}
-    win_live_top5 = {}
     consensus_cnt = defaultdict(int)
-    consensus_score = defaultdict(float)
 
     for w_val in all_windows:
-        sc = build_scorer_v40(w_val, max(eval_long, max_table_bt) + 8, engine_mode=active_mode, pair_mode=active_pf)
+        if w_val == 7 and active_mode == "hybrid" and active_pf == "mixed_div" and shared_o7_live is not None:
+            sc = shared_o7_live
+        else:
+            sc = build_v40_scorer(all_lists, all_sets, w_val, live_earliest, engine_mode=active_mode, pair_mode=active_pf)
         win_scorers[w_val] = sc
         cands_now, _, _, _, _ = sc(latest_idx, return_df=False)
         t5_now = cands_now[:5]
-        win_live_top5[w_val] = t5_now
 
-        for idx_k, r_k in enumerate(t5_now[:3]):
-            bv = int(r_k["Liczba"])
-            consensus_cnt[bv] += 1
-            consensus_score[bv] += float(r_k["Score"]) * (1.2 if idx_k < 2 else 0.8)
+        for r_k in t5_now[:3]:
+            consensus_cnt[int(r_k["Kula"])] += 1
 
         t3_chron, ph_chron = [], []
-        p_any_30 = p_both_30 = p_any_10 = p_both_10 = 0
-        s_hits_30 = [0, 0, 0, 0, 0]
-
+        p_any_30 = p_both_30 = 0
         for step_i in range(eval_long - 1, -1, -1):
             t_s = latest_idx - 1 - step_i
             cands_s, _, _, _, _ = sc(t_s, return_df=False)
             nxt = all_sets[t_s + 1]
-            hf = [cands_s[k]["Liczba"] in nxt for k in range(5)]
-            h3 = sum(1 for x in hf[:3] if x)
+            hf = [cands_s[k]["Kula"] in nxt for k in range(3)]
+            t3_chron.append(sum(1 for x in hf if x))
             ph = (1 if hf[0] else 0) + (1 if hf[1] else 0)
-            t3_chron.append(h3)
             ph_chron.append(ph)
-
-            for k in range(5):
-                if hf[k]: s_hits_30[k] += 1
             if ph >= 1:
                 p_any_30 += 1
-                if step_i < eval_short: p_any_10 += 1
             if ph == 2:
                 p_both_30 += 1
-                if step_i < eval_short: p_both_10 += 1
 
-        g3_30 = analyze_boolean_gaps([x >= 2 for x in t3_chron])
+        g3_30 = _analyze_gaps([x >= 2 for x in t3_chron])
         hits_3z3_30 = sum(1 for x in t3_chron if x == 3)
-        ball_pct_30 = ((p_any_30 + p_both_30) / (eval_long * 2.0)) * 100.0
-        power = calc_top3_power(t3_chron, ph_chron)
-
         win_summary[w_val] = {
-            "w_val": w_val, "power": power,
-            "p_any_30": p_any_30, "p_both_30": p_both_30, "ball_pct_30": ball_pct_30,
-            "p_any_10": p_any_10, "p_both_10": p_both_10,
+            "w_val": w_val, "power": calc_top3_power(t3_chron, ph_chron),
+            "p_any_30": p_any_30, "p_both_30": p_both_30,
             "top3_2p_30": g3_30["hits"], "top3_3z3_30": hits_3z3_30,
             "top3_cycle_30": g3_30["avg_cycle"], "top3_max_30": g3_30["max_gap"], "top3_curr_30": g3_30["curr_gap"],
-            "s_hits_30": s_hits_30,
-            "b1": int(t5_now[0]["Liczba"]), "b2": int(t5_now[1]["Liczba"]), "b3": int(t5_now[2]["Liczba"]),
+            "b1": int(t5_now[0]["Kula"]), "b2": int(t5_now[1]["Kula"]), "b3": int(t5_now[2]["Kula"]),
             "p1": int(t5_now[0]["pos_nr"]), "p2": int(t5_now[1]["pos_nr"]), "p3": int(t5_now[2]["pos_nr"]),
             "z1": t5_now[0]["Strefa"], "z2": t5_now[1]["Strefa"], "z3": t5_now[2]["Strefa"],
-            "t1_lbl": t5_now[0]["Typ"], "t2_lbl": t5_now[1]["Typ"], "t3_lbl": t5_now[2]["Typ"]
+            "t1_lbl": t5_now[0]["Typ"], "t2_lbl": t5_now[1]["Typ"], "t3_lbl": t5_now[2]["Typ"],
         }
 
     ranked_all = sorted(all_windows, key=lambda w: win_summary[w]["power"], reverse=True)
     ranked_core = sorted(core_windows, key=lambda w: win_summary[w]["power"], reverse=True)
     ranked_short = sorted(short_windows, key=lambda w: win_summary[w]["power"], reverse=True)
 
-    if leader_mode == "auto_5_9":
-        best_win = ranked_core[0]
-        src_badge = f"🎯 AUTO (5–9) ➔ OKNO {best_win}"
-    elif leader_mode == "auto_5_8":
-        best_win = ranked_short[0]
-        src_badge = f"🎯 AUTO (5–8) ➔ OKNO {best_win}"
-    elif leader_mode == "pin_7":
+    if leader_mode == "pin_7":
         best_win = 7
         src_badge = "📌 STAŁE OKNO 7"
-    else:
+    elif leader_mode == "pin_9":
         best_win = 9
         src_badge = "📌 STAŁE OKNO 9"
+    elif leader_mode == "auto_5_9":
+        best_win = ranked_core[0]
+        src_badge = f"🎯 AUTO (5–9) ➔ OKNO {best_win}"
+    else:
+        best_win = ranked_short[0]
+        src_badge = f"🎯 AUTO (5–8) ➔ OKNO {best_win}"
 
     w1 = win_summary[best_win]
     b1, b2, b3 = w1["b1"], w1["b2"], w1["b3"]
     pairs_3 = [tuple(sorted(pr)) for pr in combinations([b1, b2, b3], 2)]
     c1, c2, c3 = consensus_cnt[b1], consensus_cnt[b2], consensus_cnt[b3]
 
-    # =================================================================
-    # 🎯 GŁÓWNA KARTA DECYZYJNA V40 (JEDNO KONKRETNE WSKAZANIE: 3 LICZBY / 3 PARY)
-    # =================================================================
-    cycle_txt = f"co ~{w1['top3_cycle_30']:.1f} gier" if w1["top3_2p_30"] > 0 else "brak w 30g"
+    # KARTA DECYZYJNA (SPŁASZCZONY HTML POD TELEFON)
+    cycle_txt = f"co ~{w1['top3_cycle_30']:.1f}g" if w1["top3_2p_30"] > 0 else "brak w 30g"
     pairs_html = " &nbsp; ".join(
-        f"<span style='display:inline-block; background:#e63946; color:#fff; font-weight:900; font-size:20px; "
-        f"padding:4px 13px; border-radius:9px; border:2px solid #ffd166;'>{a:02d} + {b:02d}</span>"
+        f"<span style='display:inline-block; background:#e63946; color:#fff; font-weight:900; font-size:17px; "
+        f"padding:3px 10px; border-radius:8px; border:2px solid #ffd166;'>{a:02d} + {b:02d}</span>"
         for a, b in pairs_3
     )
 
-    decision_card_html = f"""
-    <div style='background:linear-gradient(135deg, rgba(13,44,34,0.98) 0%, rgba(10,25,44,0.99) 100%);
-                border:3px solid #ffd166; border-radius:16px; padding:18px 22px; margin-bottom:16px;
-                box-shadow:0 8px 26px rgba(255,209,102,0.22); font-family:sans-serif;'>
-        <div style='display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;
-                    background:rgba(0,0,0,0.52); border:2px solid #00e676; border-radius:10px; padding:10px 16px; margin-bottom:16px;'>
-            <div style='font-size:17px; font-weight:900; color:#00e676;'>
-                🎯 ZAGRAJ NA LOSOWANIE: <span style='color:#fff; background:#e63946; padding:3px 11px; border-radius:7px; font-size:20px;'>#{target_draw_id} (godz. {target_time_str})</span>
-            </div>
-            <div style='font-size:12px; color:#ffd166; font-weight:bold;'>
-                {src_badge} &nbsp;|&nbsp; {mode_tag}
-            </div>
-        </div>
-
-        <div style='display:flex; flex-wrap:wrap; gap:16px; align-items:stretch; margin-bottom:14px;'>
-            <div style='flex:1.35; min-width:290px; background:rgba(0,0,0,0.62); border:2.5px solid #00e676; border-radius:13px; padding:14px 18px;'>
-                <div style='font-size:13px; color:#00e676; font-weight:900; margin-bottom:10px;'>
-                    👑 ZALECANA TRÓJKA (cel: dublet śr. co ~4–5 gier + szansa na 3/3):
-                </div>
-                <div style='display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px;'>
-                    <div style='text-align:center;'>
-                        <div style='font-size:36px; font-weight:900; color:#fff; background:#e63946; padding:4px 18px; border-radius:10px; border:3px solid #ffd166;'>{b1:02d}</div>
-                        <div style='font-size:10px; color:#ffd166; margin-top:4px;'>#1 • P{w1['p1']:02d} • {w1['z1']}<br>{w1['t1_lbl']} ({c1}/8 okn.)</div>
-                    </div>
-                    <div style='text-align:center;'>
-                        <div style='font-size:36px; font-weight:900; color:#fff; background:#e63946; padding:4px 18px; border-radius:10px; border:3px solid #ffd166;'>{b2:02d}</div>
-                        <div style='font-size:10px; color:#ffd166; margin-top:4px;'>#2 • P{w1['p2']:02d} • {w1['z2']}<br>{w1['t2_lbl']} ({c2}/8 okn.)</div>
-                    </div>
-                    <div style='text-align:center;'>
-                        <div style='font-size:36px; font-weight:900; color:#fff; background:#0077b6; padding:4px 18px; border-radius:10px; border:3px solid #00e676;'>{b3:02d}</div>
-                        <div style='font-size:10px; color:#b9f6ca; margin-top:4px;'>#3 • P{w1['p3']:02d} • {w1['z3']}<br>{w1['t3_lbl']} ({c3}/8 okn.)</div>
-                    </div>
-                </div>
-                <div style='font-size:12px; color:#e6e6e6; line-height:1.5;'>
-                    ✅ <b>Jak zagrać najprościej:</b> skreśl te <b>3 liczby</b> na 1 kuponie (wygrana już przy 2/3, wyższa przy 3/3)<br>
-                    ✅ <b>Albo jako 3 osobne pary (dublety):</b><br>
-                    <div style='margin-top:6px; line-height:38px;'>{pairs_html}</div>
-                </div>
-            </div>
-
-            <div style='flex:0.85; min-width:240px; background:rgba(0,0,0,0.45); border:1.5px solid #3c485e; border-radius:13px; padding:14px 16px; display:flex; flex-direction:column; justify-content:space-between;'>
-                <div>
-                    <div style='font-size:12px; color:#90e0ef; font-weight:900; margin-bottom:8px;'>📊 FORMA TEJ TRÓJKI (OKNO {best_win}, OST. 30 GIER):</div>
-                    <div style='font-size:13px; color:#fff; line-height:1.75;'>
-                        • Gry z min. dubletem (<b>2+/3</b>): <b style='color:#00e676;'>{w1['top3_2p_30']}/30 ({w1['top3_2p_30']/eval_long*100:.0f}%)</b><br>
-                        • Pełne trójki (<b>3/3</b>): <b style='color:#ffd166;'>{w1['top3_3z3_30']}x</b><br>
-                        • Średni rytm dubletu: <b style='color:#90e0ef;'>{cycle_txt}</b><br>
-                        • MAX przerwa (w 30g): <b>{w1['top3_max_30']} gier</b> | Teraz bez 2/3: <b>{w1['top3_curr_30']}g</b>
-                    </div>
-                </div>
-                <div style='margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.14);'>
-                    <div style='font-size:11px; color:#ffd166; font-weight:bold; margin-bottom:4px;'>🪙 Wariant oszczędny (tylko 1 para #1+#2):</div>
-                    <div style='font-size:16px; font-weight:900; color:#fff;'>
-                        Para: <span style='color:#ffd166;'>{b1:02d} + {b2:02d}</span>
-                        <span style='font-size:11px; color:#9da3af; font-weight:normal;'> (30g: min.1: {w1['p_any_30']}/30, 2/2: {w1['p_both_30']}x)</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-    """
-    decision_card_html = " ".join(line.strip() for line in decision_card_html.splitlines())
+    decision_card_html = (
+        f"<div style='background:linear-gradient(135deg, rgba(13,44,34,0.98) 0%, rgba(10,25,44,0.99) 100%);"
+        f" border:2.5px solid #ffd166; border-radius:14px; padding:12px 14px; margin-bottom:12px; font-family:sans-serif;'>"
+        f"<div style='display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px;"
+        f" background:rgba(0,0,0,0.52); border:1.5px solid #00e676; border-radius:9px; padding:7px 11px; margin-bottom:10px;'>"
+        f"<div style='font-size:14px; font-weight:900; color:#00e676;'>"
+        f"🎯 ZAGRAJ NA: <span style='color:#fff; background:#e63946; padding:2px 8px; border-radius:6px; font-size:16px;'>#{target_draw_id} ({target_time_str})</span>"
+        f"</div>"
+        f"<div style='font-size:11px; color:#ffd166; font-weight:bold;'>{src_badge} | {mode_tag}</div>"
+        f"</div>"
+        f"<div style='background:rgba(0,0,0,0.58); border:2px solid #00e676; border-radius:11px; padding:10px 12px; margin-bottom:10px;'>"
+        f"<div style='font-size:12px; color:#00e676; font-weight:900; margin-bottom:8px;'>👑 TRÓJKA NA #{target_draw_id} (1 kupon na 3 liczby lub 3 pary):</div>"
+        f"<div style='display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:9px;'>"
+        f"<div style='text-align:center;'>"
+        f"<div style='font-size:30px; font-weight:900; color:#fff; background:#e63946; padding:3px 14px; border-radius:9px; border:2.5px solid #ffd166;'>{b1:02d}</div>"
+        f"<div style='font-size:10px; color:#ffd166; margin-top:3px;'>#1 • P{w1['p1']:02d} • {w1['z1']}<br>{w1['t1_lbl']} ({c1}/8)</div>"
+        f"</div>"
+        f"<div style='text-align:center;'>"
+        f"<div style='font-size:30px; font-weight:900; color:#fff; background:#e63946; padding:3px 14px; border-radius:9px; border:2.5px solid #ffd166;'>{b2:02d}</div>"
+        f"<div style='font-size:10px; color:#ffd166; margin-top:3px;'>#2 • P{w1['p2']:02d} • {w1['z2']}<br>{w1['t2_lbl']} ({c2}/8)</div>"
+        f"</div>"
+        f"<div style='text-align:center;'>"
+        f"<div style='font-size:30px; font-weight:900; color:#fff; background:#0077b6; padding:3px 14px; border-radius:9px; border:2.5px solid #00e676;'>{b3:02d}</div>"
+        f"<div style='font-size:10px; color:#b9f6ca; margin-top:3px;'>#3 • P{w1['p3']:02d} • {w1['z3']}<br>{w1['t3_lbl']} ({c3}/8)</div>"
+        f"</div>"
+        f"</div>"
+        f"<div style='line-height:32px;'>{pairs_html}</div>"
+        f"</div>"
+        f"<div style='background:rgba(0,0,0,0.42); border:1.5px solid #3c485e; border-radius:10px; padding:9px 12px; font-size:12px; color:#fff; line-height:1.65;'>"
+        f"<b style='color:#90e0ef;'>📊 Forma Okna {best_win} (ost. 30g):</b> "
+        f"2+/3: <b style='color:#00e676;'>{w1['top3_2p_30']}/30 ({w1['top3_2p_30']/eval_long*100:.0f}%)</b> | "
+        f"3/3: <b style='color:#ffd166;'>{w1['top3_3z3_30']}x</b> | "
+        f"Rytm: <b>{cycle_txt}</b> | MAX: <b>{w1['top3_max_30']}g</b> | Teraz: <b>{w1['top3_curr_30']}g</b><br>"
+        f"🪙 1 Para: <b style='color:#ffd166;'>{b1:02d} + {b2:02d}</b> <span style='color:#9da3af;'>(30g: min.1: {w1['p_any_30']}/30, 2/2: {w1['p_both_30']}x)</span>"
+        f"</div>"
+        f"</div>"
+    )
     st.markdown(decision_card_html, unsafe_allow_html=True)
 
-    # =================================================================
-    # 📋 PROSTA HISTORIA OSTATNICH TRAFIEŃ TEJ TRÓJKI (DOMYŚLNIE 20 GIER)
-    # =================================================================
-    c_h1, c_h2 = st.columns([1.4, 0.8])
-    with c_h1:
-        st.markdown(f"#### 📋 Ostatnie wyniki aktywnej Trójki (**Okno {best_win}**)")
-    with c_h2:
-        detail_bt = st.radio(
-            "Liczba losowań w podglądzie:",
-            options=[15, 20, 30, 40], index=1, horizontal=True, key="v40_det_bt", label_visibility="collapsed"
-        )
+    # HISTORIA OSTATNICH TRAFIEŃ (BEZ st.columns)
+    st.markdown(f"##### 📋 Ostatnie wyniki aktywnej Trójki (Okno {best_win})")
+    detail_bt = st.radio(
+        "Liczba losowań:", options=[15, 20, 30, 40],
+        index=1, horizontal=True, key="v402_det_bt", label_visibility="collapsed"
+    )
 
     det_scorer = win_scorers[best_win]
-    df_pred, latest_win_freq, latest_win_t1, latest_modes_set = det_scorer(latest_idx, return_df=True)
+    df_pred, latest_win_freq, latest_win_t1, _ = det_scorer(latest_idx, return_df=True)
 
     hist_rows = []
-    cnt_2p3 = cnt_3z3 = cnt_1p2 = cnt_2z2 = 0
+    cnt_2p3 = cnt_3z3 = cnt_2z2 = 0
     for st_i in range(detail_bt):
         t_s = latest_idx - 1 - st_i
         cands_s, _, _, _, _ = det_scorer(t_s, return_df=False)
         nxt = all_sets[t_s + 1]
-        t5_s = cands_s[:5]
-        balls5 = [int(r["Liczba"]) for r in t5_s]
+        balls5 = [int(cands_s[k]["Kula"]) for k in range(5)]
         hf5 = [b in nxt for b in balls5]
         h3 = sum(1 for x in hf5[:3] if x)
-        if h3 >= 2: cnt_2p3 += 1
-        if h3 == 3: cnt_3z3 += 1
-        if hf5[0] or hf5[1]: cnt_1p2 += 1
-        if hf5[0] and hf5[1]: cnt_2z2 += 1
+        if h3 >= 2:
+            cnt_2p3 += 1
+        if h3 == 3:
+            cnt_3z3 += 1
+        if hf5[0] and hf5[1]:
+            cnt_2z2 += 1
 
         def pill(b, hit, main_pair=True):
             if hit:
                 bg = "rgba(0,230,118,0.34)" if main_pair else "rgba(0,180,216,0.38)"
                 brd = "#ffd166" if main_pair else "#00e676"
-                return f"<span style='display:inline-block; min-width:34px; text-align:center; padding:3px 6px; border:2px solid {brd}; border-radius:6px; background:{bg}; color:#fff; font-weight:900; font-size:13px;'>{b:02d}</span>"
-            return f"<span style='display:inline-block; min-width:34px; text-align:center; padding:3px 6px; border:1px solid #2b303c; border-radius:6px; background:#151821; color:#9da3af; font-size:12px;'>{b:02d}</span>"
+                return f"<span style='display:inline-block; min-width:29px; text-align:center; padding:2px 4px; border:2px solid {brd}; border-radius:5px; background:{bg}; color:#fff; font-weight:900; font-size:12px;'>{b:02d}</span>"
+            return f"<span style='display:inline-block; min-width:29px; text-align:center; padding:2px 4px; border:1px solid #2b303c; border-radius:5px; background:#151821; color:#9da3af; font-size:12px;'>{b:02d}</span>"
 
         if h3 == 3:
-            res_badge = "<span style='background:#ffd166; color:#000; font-weight:900; padding:3px 8px; border-radius:6px; font-size:12px;'>🏆 3/3 (3 PARY!)</span>"
+            res_badge = "<span style='background:#ffd166; color:#000; font-weight:900; padding:2px 6px; border-radius:5px; font-size:11px;'>🏆 3/3</span>"
             row_bg = "background:rgba(255,209,102,0.12);"
         elif h3 == 2:
-            res_badge = "<span style='background:rgba(0,230,118,0.28); color:#00e676; border:1.5px solid #00e676; font-weight:900; padding:2px 8px; border-radius:6px; font-size:12px;'>✅ DUBLET 2/3</span>"
+            res_badge = "<span style='background:rgba(0,230,118,0.28); color:#00e676; border:1px solid #00e676; font-weight:900; padding:2px 6px; border-radius:5px; font-size:11px;'>✅ 2/3</span>"
             row_bg = "background:rgba(0,230,118,0.08);"
         elif h3 == 1:
-            res_badge = "<span style='color:#ffd166; font-size:12px;'>1 / 3</span>"
+            res_badge = "<span style='color:#ffd166; font-size:11px;'>1/3</span>"
             row_bg = ""
         else:
-            res_badge = "<span style='color:#6c7385; font-size:12px;'>0 / 3</span>"
+            res_badge = "<span style='color:#6c7385; font-size:11px;'>0/3</span>"
             row_bg = ""
 
-        pair_res = "✅ 2/2" if (hf5[0] and hf5[1]) else ("1/2" if (hf5[0] or hf5[1]) else "0/2")
-        pair_col = "#00e676" if (hf5[0] and hf5[1]) else ("#ffd166" if (hf5[0] or hf5[1]) else "#6c7385")
-
-        hist_rows.append(f"""
-        <tr style='border-bottom:1px solid #262a34; {row_bg}'>
-            <td style='padding:6px 8px; color:#fff; font-weight:bold; font-size:12px; white-space:nowrap;'>#{all_ids[t_s+1]} <span style='color:#8a94a6; font-weight:normal; font-size:10px;'>({all_times[t_s+1]})</span></td>
-            <td style='padding:6px 8px; text-align:center; white-space:nowrap;'>{pill(balls5[0], hf5[0], True)} &nbsp; {pill(balls5[1], hf5[1], True)} &nbsp; {pill(balls5[2], hf5[2], False)}</td>
-            <td style='padding:6px 8px; text-align:center; white-space:nowrap;'>{res_badge}</td>
-            <td style='padding:6px 8px; text-align:center; font-weight:bold; color:{pair_col}; font-size:12px;'>{pair_res}</td>
-            <td style='padding:6px 8px; text-align:center; color:#8a94a6; font-size:11px; white-space:nowrap;'>{balls5[3]:02d}{'🟩' if hf5[3] else ''} &nbsp;|&nbsp; {balls5[4]:02d}{'🟩' if hf5[4] else ''}</td>
-        </tr>
-        """)
+        hist_rows.append(
+            f"<tr style='border-bottom:1px solid #262a34; {row_bg}'>"
+            f"<td style='padding:5px 6px; color:#fff; font-weight:bold; font-size:11px; white-space:nowrap;'>#{all_ids[t_s+1]} <span style='color:#8a94a6; font-weight:normal; font-size:10px;'>({all_times[t_s+1]})</span></td>"
+            f"<td style='padding:5px 4px; text-align:center; white-space:nowrap;'>{pill(balls5[0], hf5[0], True)} {pill(balls5[1], hf5[1], True)} {pill(balls5[2], hf5[2], False)}</td>"
+            f"<td style='padding:5px 6px; text-align:center; white-space:nowrap;'>{res_badge}</td>"
+            f"<td style='padding:5px 6px; text-align:center; color:#8a94a6; font-size:11px; white-space:nowrap;'>{balls5[3]:02d}{'🟩' if hf5[3] else ''}|{balls5[4]:02d}{'🟩' if hf5[4] else ''}</td>"
+            f"</tr>"
+        )
 
     st.caption(
-        f"W ostatnich **{detail_bt}** losowaniach (Okno {best_win}): **Dublet 2+/3 wpadł {cnt_2p3}/{detail_bt} ({cnt_2p3/detail_bt*100:.0f}%)**, "
-        f"w tym **pełne 3/3: {cnt_3z3}x** | Sama Główna Para `#1+#2`: min. 1: **{cnt_1p2}/{detail_bt}**, pełne 2/2: **{cnt_2z2}x**."
+        f"Ost. **{detail_bt}** gier (Okno {best_win}): **2+/3: {cnt_2p3}/{detail_bt} ({cnt_2p3/detail_bt*100:.0f}%)**, "
+        f"**3/3: {cnt_3z3}x** | Sama para `#1+#2` (2/2): **{cnt_2z2}x**."
     )
 
-    hist_html = f"""
-    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
-        body {{ margin:0; padding:0; background:#0e1117; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
-        .tc {{ max-height:460px; overflow:auto; border:1.5px solid #333945; border-radius:10px; }}
-        table {{ width:100%; border-collapse:collapse; }}
-        thead {{ position:sticky; top:0; background:#161922; z-index:20; border-bottom:2px solid #333945; }}
-        th {{ padding:8px 8px; text-align:center; color:#ffd166; font-size:12px; white-space:nowrap; }}
-    </style></head><body><div class="tc"><table><thead><tr>
-        <th style="text-align:left;">Losowanie</th>
-        <th>Wytypowana Trójka (#1, #2, #3)</th>
-        <th>Wynik Trójki (2+/3 i 3/3)</th>
-        <th>Sama Para #1+#2</th>
-        <th style="color:#9da3af;">Rezerwa (#4 | #5)</th>
-    </tr></thead><tbody>{''.join(hist_rows)}</tbody></table></div></body></html>
-    """
-    components.html(hist_html, height=480, scrolling=False)
+    hist_html = (
+        f"<!DOCTYPE html><html><head><meta charset='utf-8'><style>"
+        f"body {{ margin:0; padding:0; background:#0e1117; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }}"
+        f".tc {{ max-height:400px; overflow:auto; border:1.5px solid #333945; border-radius:9px; }}"
+        f"table {{ width:100%; border-collapse:collapse; }}"
+        f"thead {{ position:sticky; top:0; background:#161922; z-index:20; border-bottom:2px solid #333945; }}"
+        f"th {{ padding:7px 5px; text-align:center; color:#ffd166; font-size:11px; white-space:nowrap; }}"
+        f"</style></head><body><div class='tc'><table><thead><tr>"
+        f"<th style='text-align:left;'>Losowanie</th><th>Trójka (#1–#3)</th><th>Wynik</th><th style='color:#9da3af;'>#4|#5</th>"
+        f"</tr></thead><tbody>{''.join(hist_rows)}</tbody></table></div></body></html>"
+    )
+    components.html(hist_html, height=415, scrolling=False)
 
-    # =================================================================
-    # ⚡ ZWINIĘTA ZAKŁADKA 1: WERYFIKACJA V40 NA CAŁEJ BAZIE (~1160+ GIER)
-    # =================================================================
-    ab_max = max(20, total_draws - 70)
-    with st.expander(f"⚡ SPRAWDŹ SKUTECZNOŚĆ V40 NA CAŁEJ BAZIE ({ab_max} gier): Auto (5–9) vs Auto (5–8) vs Okno 7 vs Okno 9", expanded=False):
-        st.caption(
-            f"Uczciwy test kroczący (bez podglądania przyszłości) na wszystkich **{ab_max}** losowaniach dla trybu **{mode_tag}** "
-            "z wygładzoną kolumną Niebieską (min. 12 kroków)."
-        )
-        run_sim_btn = st.button(
-            f"⚡ Zweryfikuj Trójki (2+/3 i 3/3) na całej bazie ({ab_max} gier)",
-            type="primary", use_container_width=True, key="v40_btn_sim"
-        )
+    # WERYFIKACJA V40 NA WSPÓLNEJ PRÓBCE (IDENTYCZNA JAK W ARENIE)
+    ab_max = latest_idx - shared_warmup
+    with st.expander(f"⚡ Weryfikacja V40 na całej bazie ({ab_max} gier — ta sama próbka co Arena)", expanded=False):
+        if st.button(f"⚡ Zweryfikuj Trójki V40 ({ab_max} gier)", type="primary", use_container_width=True, key="v402_btn_sim"):
+            prog_f = st.progress(0, text=f"Przeliczam okna 5–9 na {ab_max} grach...")
+            base_t = shared_warmup - eval_long
+            hist_len = ab_max + eval_long
 
-        if run_sim_btn:
-            prog_f = st.progress(0, text=f"Przeliczam wygładzone okna 5–9 na bazie {ab_max} gier...")
             sim_scorers = {}
             for i_w, wv in enumerate(core_windows):
-                sim_scorers[wv] = build_scorer_v40(wv, ab_max + eval_long + 16, engine_mode=active_mode, pair_mode=active_pf)
+                sim_scorers[wv] = build_v40_scorer(all_lists, all_sets, wv, base_t, engine_mode=active_mode, pair_mode=active_pf)
                 prog_f.progress(0.08 * (i_w + 1))
-
-            start_t = latest_idx - ab_max
-            base_t = start_t - eval_long
-            hist_len = ab_max + eval_long
 
             hist_t3 = {w: [0] * hist_len for w in core_windows}
             hist_ph = {w: [0] * hist_len for w in core_windows}
@@ -1430,7 +1350,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 for idx_h in range(hist_len):
                     t_c = base_t + idx_h
                     cands_c, _, _, _, _ = sc_w(t_c, return_df=False)
-                    b4 = [int(cands_c[k]["Liczba"]) for k in range(4)]
+                    b4 = [int(cands_c[k]["Kula"]) for k in range(4)]
                     hist_b4[wv][idx_h] = b4
                     nxt = all_sets[t_c + 1]
                     hist_t3[wv][idx_h] = sum(1 for b in b4[:3] if b in nxt)
@@ -1438,12 +1358,12 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
                 prog_f.progress(0.40 + 0.08 * (i_w + 1))
 
             strat_defs = [
-                ("auto59_t3", "🎯 V40 Auto (5–9): 3 Liczby (3 pary)"),
-                ("auto58_t3", "🎯 V40 Auto (5–8): 3 Liczby (3 pary)"),
-                ("o7_t3", "📌 V40 Okno 7: 3 Liczby (3 pary)"),
-                ("o9_t3", "📌 V40 Okno 9: 3 Liczby (3 pary)"),
-                ("auto59_t4", "🔥 V40 Auto (5–9): 4 Liczby (6 par)"),
-                ("auto59_1p", "🪙 V40 Auto (5–9): 1 Para (#1+#2)"),
+                ("o7_t3", "📌 Okno 7 (3)"),
+                ("o9_t3", "📌 Okno 9 (3)"),
+                ("auto59_t3", "🎯 Auto 5–9 (3)"),
+                ("auto58_t3", "🎯 Auto 5–8 (3)"),
+                ("auto59_t4", "🔥 Auto 5–9 (4)"),
+                ("o7_1p", "🪙 Okno 7 (1p)"),
             ]
             s_flags = {k: [] for k, _ in strat_defs}
             s_3z3 = {k: 0 for k, _ in strat_defs}
@@ -1452,7 +1372,7 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
 
             for ci in range(ab_max):
                 idx_h = eval_long + ci
-                t_c = start_t + ci
+                t_c = shared_warmup + ci
                 nxt = all_sets[t_c + 1]
 
                 best_59 = max(core_windows, key=lambda w: calc_top3_power(hist_t3[w][idx_h - eval_long : idx_h], hist_ph[w][idx_h - eval_long : idx_h]))
@@ -1460,12 +1380,12 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
 
                 b59, b58, b7, b9 = hist_b4[best_59][idx_h], hist_b4[best_58][idx_h], hist_b4[7][idx_h], hist_b4[9][idx_h]
                 p_sets = {
-                    "auto59_t3": [tuple(sorted(pr)) for pr in combinations(b59[:3], 2)],
-                    "auto58_t3": [tuple(sorted(pr)) for pr in combinations(b58[:3], 2)],
                     "o7_t3": [tuple(sorted(pr)) for pr in combinations(b7[:3], 2)],
                     "o9_t3": [tuple(sorted(pr)) for pr in combinations(b9[:3], 2)],
+                    "auto59_t3": [tuple(sorted(pr)) for pr in combinations(b59[:3], 2)],
+                    "auto58_t3": [tuple(sorted(pr)) for pr in combinations(b58[:3], 2)],
                     "auto59_t4": [tuple(sorted(pr)) for pr in combinations(b59[:4], 2)],
-                    "auto59_1p": [tuple(sorted((b59[0], b59[1])))],
+                    "o7_1p": [tuple(sorted((b7[0], b7[1])))],
                 }
                 for sk, _ in strat_defs:
                     plist = p_sets[sk]
@@ -1482,361 +1402,85 @@ def render_prediction_algorithm(df_full, default_window=7, default_blue_win=7, d
 
             sim_rows = []
             for sk, lbl in strat_defs:
-                g = analyze_boolean_gaps(s_flags[sk])
+                g = _analyze_gaps(s_flags[sk])
                 eff = (s_pair_wins[sk] / max(1, s_pairs_tot[sk])) * 100.0
                 sim_rows.append({
-                    f"Strategia ({mode_tag})": lbl,
+                    "Strategia": lbl,
                     "raw_eff": eff,
-                    "Gry z dubletem (2+)": f"{g['hits']}x ({g['hits']/ab_max*100:.1f}%)",
-                    "Pełne 3/3 (3+ par)": f"{s_3z3[sk]}x ({s_3z3[sk]/ab_max*100:.2f}%)" if sk != "auto59_1p" else "—",
-                    "Śr. cykl (co ile gier)": f"co {g['avg_cycle']:.1f} gier",
-                    "Śr. przerwa / Mediana": f"{g['avg_gap']:.1f}g / {g['med_gap']:.0f}g",
-                    "MAX przerwa bez 2+": f"{g['max_gap']} gier",
-                    "Jakość / 100 par": f"{eff:.2f}% ({s_pair_wins[sk]}/{s_pairs_tot[sk]})"
+                    "2+/3 (%)": f"{g['hits']}x ({g['hits']/ab_max*100:.1f}%)",
+                    "3/3": f"{s_3z3[sk]}x" if sk != "o7_1p" else "—",
+                    "Śr. / MAX": f"{g['avg_gap']:.1f}g / {g['max_gap']}g",
+                    "Na 100 par": f"{eff:.2f}%",
                 })
 
             best_s = max(sim_rows, key=lambda r: r["raw_eff"])
             sim_rows.append({
-                f"Strategia ({mode_tag})": "🎲 Teoria Keno (3 liczby / 4 liczby / 1 para)",
+                "Strategia": "🎲 Teoria (3)",
                 "raw_eff": 7.87,
-                "Gry z dubletem (2+)": "19.4% / 32.1% / 7.9%",
-                "Pełne 3/3 (3+ par)": "2.08% / 6.7% / —",
-                "Śr. cykl (co ile gier)": "co 5.1g / 3.1g / 12.7g",
-                "Śr. przerwa / Mediana": "4.1g / 2.1g / 11.7g",
-                "MAX przerwa bez 2+": "~23g / ~14g / ~65g",
-                "Jakość / 100 par": "7.87% (baza losowa)"
+                "2+/3 (%)": f"~{ab_max*0.1944:.0f}x (19.4%)",
+                "3/3": f"~{ab_max*0.0208:.0f}x",
+                "Śr. / MAX": "4.1g / ~23g",
+                "Na 100 par": "7.87%",
             })
-            st.session_state["v40_sim_df"] = pd.DataFrame(sim_rows).drop(columns=["raw_eff"])
-            st.session_state["v40_sim_msg"] = (
-                f"⚡ **WYNIK V40 ({ab_max} gier):** Najwyższa jakość na 100 par: **{best_s[f'Strategia ({mode_tag})']}** — "
-                f"Jakość: **{best_s['Jakość / 100 par']}** (vs losowe `7.87%`) | Dublet średnio **{best_s['Śr. cykl (co ile gier)']}** | "
-                f"MAX przerwa: **{best_s['MAX przerwa bez 2+']}**."
+            st.session_state["v402_sim_df"] = pd.DataFrame(sim_rows).drop(columns=["raw_eff"])
+            st.session_state["v402_sim_msg"] = (
+                f"⚡ **V40 ({ab_max}g):** Lider: **{best_s['Strategia']}** — "
+                f"`2+/3`: **{best_s['2+/3 (%)']}**, `3/3`: **{best_s['3/3']}**, "
+                f"przerwa: **{best_s['Śr. / MAX']}**, jakość: **{best_s['Na 100 par']}** (teoria `7.87%`)."
             )
 
-        if "v40_sim_msg" in st.session_state: st.success(st.session_state["v40_sim_msg"])
-        if "v40_sim_df" in st.session_state: st.dataframe(st.session_state["v40_sim_df"], hide_index=True, use_container_width=True)
+        if "v402_sim_msg" in st.session_state:
+            st.success(st.session_state["v402_sim_msg"])
+        if "v402_sim_df" in st.session_state:
+            st.dataframe(st.session_state["v402_sim_df"], hide_index=True, use_container_width=True)
 
-    # =================================================================
-    # 📊 ZWINIĘTA ZAKŁADKA 2: PODGLĄD WSZYSTKICH 8 OKIEN + RANKING 20 KUL
-    # =================================================================
-    with st.expander(f"📊 Szczegóły dla chętnych: Wszystkie 8 Okien (5–15) + Pełny Ranking 20 liczb (Okno {best_win})", expanded=False):
+    # SZCZEGÓŁY: 8 OKIEN + RANKING 20 LICZB + NAJCZĘSTSZE — W PEŁNI PIONOWO!
+    with st.expander(f"📊 8 Okien (5–15) + Pełny Ranking (Okno {best_win}) + Najczęstsze", expanded=False):
+        st.markdown("##### 📊 Zestawienie 8 Okien (ost. 30g)")
         ov_rows = []
         for w_val in ranked_all:
             wi = win_summary[w_val]
             ov_rows.append({
-                "Okno": f"🎯 Okno {w_val} (AKTYWNE)" if w_val == best_win else f"Okno {w_val}",
-                "Trójka na #" + str(target_draw_id): f"{wi['b1']:02d}, {wi['b2']:02d}, {wi['b3']:02d}",
-                "30g: Gry z 2+/3": f"{wi['top3_2p_30']}/30 ({wi['top3_2p_30']/eval_long*100:.0f}%)",
-                "30g: Pełne 3/3": f"{wi['top3_3z3_30']}x",
-                "30g: Para #1+#2": f"{wi['p_any_30']}/30 (2/2: {wi['p_both_30']}x | {wi['ball_pct_30']:.1f}%/kulę)",
-                "30g: MAX przerwa 2+/3": f"{wi['top3_max_30']}g (teraz {wi['top3_curr_30']}g)"
+                "Okno": f"🎯 O.{w_val}" if w_val == best_win else f"O.{w_val}",
+                "Trójka": f"{wi['b1']:02d}, {wi['b2']:02d}, {wi['b3']:02d}",
+                "2+/3": f"{wi['top3_2p_30']}/30 ({wi['top3_2p_30']/eval_long*100:.0f}%)",
+                "3/3": f"{wi['top3_3z3_30']}x",
+                "MAX/Ter.": f"{wi['top3_max_30']}g/{wi['top3_curr_30']}g",
             })
         st.dataframe(pd.DataFrame(ov_rows), hide_index=True, use_container_width=True)
 
-        col_r3, col_r4 = st.columns([1.45, 0.95], gap="large")
-        with col_r3:
-            st.markdown(f"##### 📊 Pełny Ranking 20 liczb (Okno {best_win} | {mode_tag})")
-            drop_cols = ["pos_nr", "zone", "in_p1", "blue_m", "w15_hits", "pw_pct", "b_pct", "is_overheated", "bt1_past", "is_super_leader"]
-            if is_no_blue:
-                drop_cols.append("🟦 Kolumna M (12+)")
-            df_disp = df_pred.drop(columns=drop_cols).copy()
-            st.dataframe(df_disp, hide_index=True, use_container_width=True, height=440, key="v40_rank_tbl")
-
-        with col_r4:
-            st.markdown(f"##### 🔥 Najczęściej losowane kule w oknie {best_win}")
-            curr_set_now = all_sets[latest_idx]
-            hot_rows = []
-            for b_num in range(1, 71):
-                fc = latest_win_freq[b_num]
-                if fc == 0:
-                    continue
-                in_l = (b_num in curr_set_now)
-                pos_l = (all_lists[latest_idx].index(b_num) + 1) if in_l else None
-                hot_rows.append({
-                    "Kula": b_num, "f_r": fc, "t1_r": latest_win_t1[b_num], "in_r": 1 if in_l else 0,
-                    f"W oknie ({best_win})": f"{fc}x ({fc/best_win*100:.0f}%)",
-                    "Powt. T+1": f"{latest_win_t1[b_num]}x" if latest_win_t1[b_num] > 0 else "0x",
-                    "Najcz.": "⭐" if b_num in latest_modes_set else "-",
-                    "W grze?": f"✅ P{pos_l:02d}" if in_l else "⏳"
-                })
-            df_hot = pd.DataFrame(hot_rows).sort_values(
-                by=["t1_r", "f_r", "in_r"], ascending=[False, False, False], kind="mergesort"
-            ).head(20).drop(columns=["f_r", "t1_r", "in_r"])
-            st.dataframe(df_hot, hide_index=True, use_container_width=True, height=440, key="v40_hot_tbl")
-
-# Wywołanie modułu V40:
-render_prediction_algorithm(df, default_window=7, default_blue_win=7, default_backtest=40)
-
-
-
-
-
-
-
-
-
-
-
-
-
-# =====================================================================
-# MODUŁ AUDYTU LOSOWOŚCI KENO (CHI-KWADRAT, AUTOKORELACJA, GORĄCE KULE, POZYCJE 1–20)
-# Doklej na samym końcu app.py (nie wymaga scipy — korzysta z math z fallbackiem).
-# =====================================================================
-import math
-
-def render_randomness_audit(df_full):
-    st.divider()
-    with st.expander("🧪 AUDYT STATYSTYCZNY LOSOWOŚCI KENO (Chi-kwadrat, Autokorelacja, Gorące Kule, Pozycje)", expanded=False):
-        n_draws = len(df_full)
-        if n_draws < 50:
-            st.warning(f"Za mało danych do audytu statystycznego ({n_draws} losowań; zalecane min. 50).")
-            return
-
-        st.caption(
-            f"Weryfikacja czystej losowości na całej bazie **{n_draws} losowań** (Keno 20 z 70). "
-            "Próg istotności: **p < 0.05** wskazuje odchylenie wykraczające poza zwykły przypadek; **p ≥ 0.05** oznacza zgodność z losowością."
+        st.markdown(f"##### 📋 Ranking 20 liczb (Okno {best_win})")
+        df_rank_mob = df_pred[["Rank", "Kula_lbl", "Poz.", "Score", "Status"]].rename(
+            columns={"Rank": "#", "Kula_lbl": "Kula", "Score": "Pkt"}
         )
+        st.dataframe(df_rank_mob, hide_index=True, use_container_width=True, height=380, key="v402_rank_tbl")
 
-        if not st.button(f"🧪 Uruchom pełny Audyt Losowości ({n_draws} losowań)", type="primary", use_container_width=True, key="rand_audit_run_btn"):
-            if "rand_audit_results" not in st.session_state:
-                return
-        else:
-            def norm_p_two_sided(z_val):
-                return math.erfc(abs(z_val) / math.sqrt(2.0))
-
-            def chi2_p_right(x_val, df_val):
-                if x_val <= 0:
-                    return 1.0
-                try:
-                    from scipy.stats import chi2
-                    return float(chi2.sf(x_val, df_val))
-                except Exception:
-                    # Aproksymacja Wilsona-Hilferty'ego (bardzo dokładna dla df >= 10)
-                    a = 2.0 / (9.0 * df_val)
-                    z = ((x_val / df_val) ** (1.0 / 3.0) - (1.0 - a)) / math.sqrt(a)
-                    return 0.5 * math.erfc(z / math.sqrt(2.0))
-
-            all_lists = df_full["numbers_list"].tolist()
-            all_sets = df_full["numbers_set"].tolist()
-            p_base = 20.0 / 70.0
-            q_base = 50.0 / 70.0
-
-            # ---------------------------------------------------------
-            # TEST 1: Równomierność kul 1–70 (Chi-kwadrat bez zwracania, df=69)
-            # ---------------------------------------------------------
-            counts = [0] * 71
-            for d_set in all_sets:
-                for b in d_set:
-                    counts[b] += 1
-
-            exp_ball = n_draws * p_base
-            se_ball = math.sqrt(n_draws * p_base * q_base)
-            chi2_naive = sum(((counts[b] - exp_ball) ** 2) / exp_ball for b in range(1, 71))
-            # Korekta dla losowania 20 z 70 bez zwracania: czynnik (M-1)/(M*(1-p)) = 69/50
-            chi2_stat = chi2_naive * (69.0 / 50.0)
-            p_chi2 = chi2_p_right(chi2_stat, 69)
-
-            ball_rows = []
-            for b in range(1, 71):
-                z_b = (counts[b] - exp_ball) / se_ball
-                ball_rows.append({
-                    "Kula": b,
-                    "Trafień": counts[b],
-                    "Oczekiwane": round(exp_ball, 1),
-                    "Udział (%)": f"{counts[b] / n_draws * 100:.2f}%",
-                    "Z-score": round(z_b, 2),
-                    "p-value": round(norm_p_two_sided(z_b), 4)
-                })
-            df_balls_sorted = pd.DataFrame(ball_rows).sort_values("Trafień", ascending=False)
-            n_balls_sig = sum(1 for r in ball_rows if abs(r["Z-score"]) >= 1.96)
-
-            # ---------------------------------------------------------
-            # TEST 2: Pamięć T -> T+1, Echo T -> T+2 i autokorelacja lag-1
-            # ---------------------------------------------------------
-            mu_rep = (20.0 * 20.0) / 70.0          # 5.7143
-            var_rep = 10000.0 / 3381.0             # 2.9577 (wariancja hipergeometryczna)
-
-            reps_t1 = [len(all_sets[i].intersection(all_sets[i + 1])) for i in range(n_draws - 1)]
-            n_t1 = len(reps_t1)
-            avg_r1 = sum(reps_t1) / n_t1
-            z_r1 = (avg_r1 - mu_rep) / math.sqrt(var_rep / n_t1)
-            p_r1 = norm_p_two_sided(z_r1)
-
-            reps_t2 = [len(all_sets[i].intersection(all_sets[i + 2])) for i in range(n_draws - 2)]
-            n_t2 = len(reps_t2)
-            avg_r2 = sum(reps_t2) / n_t2
-            z_r2 = (avg_r2 - mu_rep) / math.sqrt(var_rep / n_t2)
-            p_r2 = norm_p_two_sided(z_r2)
-
-            # Prawdopodobieństwa warunkowe i średnia autokorelacja lag-1
-            hit_after_in = sum(reps_t1)
-            tot_after_in = n_t1 * 20
-            hit_after_out = n_t1 * 20 - hit_after_in
-            tot_after_out = n_t1 * 50
-            prob_after_in = hit_after_in / tot_after_in
-            prob_after_out = hit_after_out / tot_after_out
-            autocorr_lag1 = prob_after_in - prob_after_out  # dokładny współczynnik phi dla 2x2
-
-            # ---------------------------------------------------------
-            # TEST 3: Efekt gorącej / zimnej kuli (częstość w oknie 7 -> trafienie w T+1)
-            # ---------------------------------------------------------
-            win_len = 7
-            bucket_tot = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
-            bucket_hit = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
-            freq_win = [0] * 71
-            for i in range(win_len):
-                for b in all_sets[i]:
-                    freq_win[b] += 1
-
-            for t_i in range(win_len - 1, n_draws - 1):
-                nxt_set = all_sets[t_i + 1]
-                for b in range(1, 71):
-                    bk = freq_win[b] if freq_win[b] < 4 else 4
-                    bucket_tot[bk] += 1
-                    if b in nxt_set:
-                        bucket_hit[bk] += 1
-                # Przesunięcie okna o 1 krok
-                for b in all_sets[t_i - win_len + 1]:
-                    freq_win[b] -= 1
-                for b in nxt_set:
-                    freq_win[b] += 1
-
-            bucket_labels = {0: "0x w ost. 7g (zimna)", 1: "1x w ost. 7g", 2: "2x w ost. 7g (norma)", 3: "3x w ost. 7g", 4: "4x+ w ost. 7g (gorąca)"}
-            hot_rows = []
-            for bk in range(5):
-                tot_b = bucket_tot[bk]
-                hit_b = bucket_hit[bk]
-                if tot_b == 0:
-                    continue
-                rate_b = hit_b / tot_b
-                z_bk = (rate_b - p_base) / math.sqrt(p_base * q_base / tot_b)
-                hot_rows.append({
-                    "Stan kuli przed losowaniem": bucket_labels[bk],
-                    "Liczba przypadków": tot_b,
-                    "Trafność w T+1": f"{rate_b * 100:.2f}%",
-                    "Różnica vs 28.57%": f"{(rate_b - p_base) * 100:+.2f} pkt",
-                    "Z-score": round(z_bk, 2),
-                    "p-value": round(norm_p_two_sided(z_bk), 4)
-                })
-
-            # ---------------------------------------------------------
-            # TEST 4: Powtarzalność pozycji 1–20 (Tabela 1: T -> T+1)
-            # ---------------------------------------------------------
-            pos_hits = [0] * 20
-            for i in range(n_draws - 1):
-                curr_l = all_lists[i]
-                nxt_s = all_sets[i + 1]
-                for p_idx in range(20):
-                    if curr_l[p_idx] in nxt_s:
-                        pos_hits[p_idx] += 1
-
-            pos_rows = []
-            se_pos = math.sqrt(p_base * q_base / n_t1)
-            for p_idx in range(20):
-                rate_p = pos_hits[p_idx] / n_t1
-                z_p = (rate_p - p_base) / se_pos
-                pos_rows.append({
-                    "Pozycja": f"Poz. {p_idx + 1:02d}",
-                    "Trafień T+1": f"{pos_hits[p_idx]}/{n_t1}",
-                    "Skuteczność (%)": f"{rate_p * 100:.2f}%",
-                    "Różnica vs 28.57%": f"{(rate_p - p_base) * 100:+.2f} pkt",
-                    "Z-score": round(z_p, 2),
-                    "p-value": round(norm_p_two_sided(z_p), 4)
-                })
-            df_pos = pd.DataFrame(pos_rows).sort_values("Z-score", ascending=False)
-            n_pos_sig = sum(1 for r in pos_rows if abs(r["Z-score"]) >= 1.96)
-
-            st.session_state["rand_audit_results"] = {
-                "n_draws": n_draws,
-                "chi2_stat": chi2_stat, "p_chi2": p_chi2, "n_balls_sig": n_balls_sig,
-                "avg_r1": avg_r1, "z_r1": z_r1, "p_r1": p_r1,
-                "avg_r2": avg_r2, "z_r2": z_r2, "p_r2": p_r2,
-                "prob_after_in": prob_after_in, "prob_after_out": prob_after_out, "autocorr_lag1": autocorr_lag1,
-                "df_top_balls": df_balls_sorted.head(5),
-                "df_bot_balls": df_balls_sorted.tail(5),
-                "df_hot": pd.DataFrame(hot_rows),
-                "df_pos": df_pos,
-                "n_pos_sig": n_pos_sig
-            }
-
-        res = st.session_state["rand_audit_results"]
-
-        def verdict(p_val):
-            return "✅ Zgodne z losowością" if p_val >= 0.05 else "⚠️ Odchylenie (p < 0.05)"
-
-        summary_df = pd.DataFrame([
-            {
-                "Test statystyczny": "1. Równomierność kul 1–70 (Chi-kwadrat, df=69)",
-                "Wynik z bazy": f"χ² = {res['chi2_stat']:.2f} (norma ~69)",
-                "p-value": f"{res['p_chi2']:.4f}",
-                "Werdykt (α = 0.05)": verdict(res["p_chi2"])
-            },
-            {
-                "Test statystyczny": "2a. Powtórki T ➔ T+1 (pamięć krok 1)",
-                "Wynik z bazy": f"{res['avg_r1']:.3f} powt. (norma 5.714 | Z = {res['z_r1']:+.2f})",
-                "p-value": f"{res['p_r1']:.4f}",
-                "Werdykt (α = 0.05)": verdict(res["p_r1"])
-            },
-            {
-                "Test statystyczny": "2b. Powtórki Echo T ➔ T+2 (pamięć krok 2)",
-                "Wynik z bazy": f"{res['avg_r2']:.3f} powt. (norma 5.714 | Z = {res['z_r2']:+.2f})",
-                "p-value": f"{res['p_r2']:.4f}",
-                "Werdykt (α = 0.05)": verdict(res["p_r2"])
-            },
-            {
-                "Test statystyczny": "2c. Autokorelacja lag-1 (wypadła vs nie wypadła w T)",
-                "Wynik z bazy": f"Po trafieniu: {res['prob_after_in']*100:.2f}% | Po braku: {res['prob_after_out']*100:.2f}% (r = {res['autocorr_lag1']:+.4f})",
-                "p-value": f"{res['p_r1']:.4f}",
-                "Werdykt (α = 0.05)": verdict(res["p_r1"])
-            },
-        ])
-
-        st.markdown("#### 📋 Podsumowanie głównych testów losowości")
-        st.dataframe(summary_df, hide_index=True, use_container_width=True)
-
-        st.markdown("#### 🔥 Test 3: Czy kule „gorące” z ostatnich 7 gier trafiają częściej w T+1?")
-        st.dataframe(res["df_hot"], hide_index=True, use_container_width=True)
-
-        c_a1, c_a2 = st.columns(2)
-        with c_a1:
-            st.markdown(f"#### 🎯 Test 4: Pozycje 1–20 (istotnych: {res['n_pos_sig']}/20, losowo oczekiwane ~1)")
-            st.dataframe(res["df_pos"], hide_index=True, use_container_width=True, height=340)
-        with c_a2:
-            st.markdown(f"#### 🎱 Skrajne kule z 1–70 (poza ±1.96σ: {res['n_balls_sig']}/70, losowo oczekiwane ~3.5)")
-            st.caption("5 najczęstszych:")
-            st.dataframe(res["df_top_balls"], hide_index=True, use_container_width=True)
-            st.caption("5 najrzadszych:")
-            st.dataframe(res["df_bot_balls"], hide_index=True, use_container_width=True)
-
-# Wywołanie audytu pod modułem V40:
-render_randomness_audit(df)
-
-
-
-
-
+        st.markdown(f"##### 🔥 Najczęstsze w Oknie {best_win}")
+        curr_set_now = all_sets[latest_idx]
+        hot_rows = []
+        for b_num in range(1, 71):
+            fc = latest_win_freq[b_num]
+            if fc == 0:
+                continue
+            in_l = (b_num in curr_set_now)
+            pos_l = (all_lists[latest_idx].index(b_num) + 1) if in_l else None
+            hot_rows.append({
+                "Kula": b_num, "f_r": fc, "t1_r": latest_win_t1[b_num], "in_r": 1 if in_l else 0,
+                "W oknie": f"{fc}x ({fc/best_win*100:.0f}%)",
+                "T+1": f"{latest_win_t1[b_num]}x",
+                "Gra?": f"✅ P{pos_l:02d}" if in_l else "⏳",
+            })
+        df_hot = pd.DataFrame(hot_rows).sort_values(
+            by=["t1_r", "f_r", "in_r"], ascending=[False, False, False], kind="mergesort"
+        ).head(20).drop(columns=["f_r", "t1_r", "in_r"])
+        st.dataframe(df_hot, hide_index=True, use_container_width=True, height=360, key="v402_hot_tbl")
 
 
 # =====================================================================
-# MODUŁ ARENA 5 STRATEGII (PEŁNA PULA 70 KUL + WIDOK SMARTFON)
-# Doklej na samym końcu app.py pod render_randomness_audit(df).
-# Porównuje bez podglądania przyszłości:
-#   1) Powtórki V40 (O.7)  2) Najdłużej Śpiące  3) Następniki Markowa
-#   4) Towarzysze (Pary)   5) Miks 2+1 (2 powtórki + 1 śpiąca)
+# ZAKŁADKA 2: ARENA 5 STRATEGII (WSPÓLNY SILNIK O.7 + TA SAMA PRÓBKA)
 # =====================================================================
-from collections import Counter
-from itertools import combinations
-from datetime import datetime, timedelta
-
-def render_strategy_arena(df_full):
-    st.divider()
-
+def render_strategy_arena(df_full, shared_o7_live, shared_warmup):
     n_draws = len(df_full)
-    if n_draws < 140:
-        st.warning(f"Za mało danych w bazie ({n_draws}), aby uruchomić Arenę 5 Strategii (wymagane min. 140 losowań).")
-        return
-
     all_lists = df_full["numbers_list"].tolist()
     all_sets = df_full["numbers_set"].tolist()
     all_ids = df_full["draw_id"].tolist()
@@ -1846,282 +1490,22 @@ def render_strategy_arena(df_full):
     last_draw_id = int(all_ids[latest_idx])
     target_draw_id = last_draw_id + 1
     last_time_str = str(all_times[latest_idx]).strip()
-    try:
-        t_obj = datetime.strptime(last_time_str[-5:], "%H:%M")
-        target_time_str = (t_obj + timedelta(minutes=4)).strftime("%H:%M")
-    except Exception:
-        target_time_str = "T+1"
+    target_time_str, _, _ = _check_draw_freshness(last_time_str)
 
-    st.header(f"🏟️ Arena 5 Strategii (70 Kul) — na #{target_draw_id} ({target_time_str})")
-    st.caption(
-        "Porównanie 5 niezależnych szkół typowania **3 liczb** na pełnej puli 70 kul (widok kompaktowy pod smartfon). "
-        "Każda strategia korzysta wyłącznie z danych sprzed losowania — bez podglądania przyszłości."
-    )
+    st.caption("5 niezależnych strategii dla **3 liczb** bez podglądania przyszłości (`Powtórki V40` współdzieli silnik ze Stałym Oknem 7).")
 
-    # -----------------------------------------------------------------
-    # POMOCNICZY SILNIK V40 OKNO 7 (HYBRYDA | MIESZANA, NIEBIESKA 12+)
-    # -----------------------------------------------------------------
-    def build_v40_o7_fast(earliest_t):
-        w_size = 7
-        blue_eval_len = 12
-        start_meta = max(14, earliest_t - 16)
-        local_meta = {}
-
-        for t_i in range(start_meta, n_draws):
-            w_lists = all_lists[t_i - w_size + 1 : t_i + 1]
-            w_sets = all_sets[t_i - w_size + 1 : t_i + 1]
-            n_trans = max(1, len(w_lists) - 1)
-            curr_l = all_lists[t_i]
-            next_s = all_sets[t_i + 1] if (t_i + 1 < n_draws) else set()
-
-            w15_lists = all_lists[max(0, t_i - 14) : t_i + 1]
-            w15_sets = all_sets[max(0, t_i - 14) : t_i + 1]
-            n15_trans = max(1, len(w15_lists) - 1)
-
-            white_w = [0] * 21
-            white_15 = [0] * 21
-            pos_modes = {}
-            all_modes = set()
-            pos_rank_tmp = []
-
-            for i in range(1, 21):
-                p_idx = i - 1
-                rw = sum(1 for k in range(n_trans) if w_lists[k][p_idx] in w_sets[k + 1])
-                white_w[i] = rw
-                white_15[i] = sum(1 for k in range(n15_trans) if w15_lists[k][p_idx] in w15_sets[k + 1])
-
-                cnts = Counter(w_lists[k][p_idx] for k in range(len(w_lists)))
-                m_cnt = max(cnts.values())
-                m_val = min(k for k, v in cnts.items() if v == m_cnt)
-                pos_modes[i] = (m_val, m_cnt)
-                if m_cnt >= 2:
-                    all_modes.add(m_val)
-                pos_rank_tmp.append((rw, i, curr_l[p_idx]))
-
-            pos_rank_tmp.sort(key=lambda x: (-x[0], x[1]))
-            blue_col = {}
-            blue_hit = {}
-            for r_idx, (_, o_pos, b_val) in enumerate(pos_rank_tmp):
-                mc = r_idx + 1
-                blue_col[o_pos] = mc
-                blue_hit[mc] = (b_val in next_s) if (t_i + 1 < n_draws) else False
-
-            local_meta[t_i] = (white_w, white_15, n15_trans, pos_modes, all_modes, blue_col, blue_hit)
-
-        cache_top3 = {}
-
-        def get_top3(t_idx):
-            if t_idx in cache_top3:
-                return cache_top3[t_idx]
-
-            w_lists = all_lists[t_idx - w_size + 1 : t_idx + 1]
-            w_sets = all_sets[t_idx - w_size + 1 : t_idx + 1]
-            trans_cnt = max(1, len(w_lists) - 1)
-            curr_nums = all_lists[t_idx]
-
-            p1_set = all_sets[t_idx - 1]
-            p2_set = all_sets[t_idx - 2]
-            p3_set = all_sets[t_idx - 3]
-
-            white_w, white_15, n15_tr, pos_modes, all_modes, blue_col, _ = local_meta[t_idx]
-            max_w = max(white_w[1:]) or 3
-            max_w15 = max(white_15[1:]) or 5
-
-            sq1 = [False] * 21
-            sq2 = [False] * 21
-            sq3 = [False] * 21
-            s0, l1 = all_sets[t_idx], all_lists[t_idx - 1]
-            s1, l2 = all_sets[t_idx - 1], all_lists[t_idx - 2]
-            s2, l3 = all_sets[t_idx - 2], all_lists[t_idx - 3]
-            for p in range(20):
-                if l1[p] in s0: sq1[p + 1] = True
-                if l2[p] in s1: sq2[p + 1] = True
-                if l3[p] in s2: sq3[p + 1] = True
-
-            blue_hits = [0] * 21
-            blue_r2 = [0] * 21
-            start_b = max(start_meta, t_idx - blue_eval_len)
-            b_steps = 0
-            for b_t in range(start_b, t_idx):
-                b_steps += 1
-                bmap = local_meta[b_t][6]
-                is_r2 = (b_t >= t_idx - 2)
-                for mc in range(1, 21):
-                    if bmap.get(mc, False):
-                        blue_hits[mc] += 1
-                        if is_r2: blue_r2[mc] += 1
-            prev1_b = local_meta[t_idx - 1][6] if (t_idx - 1) in local_meta else {}
-            prev2_b = local_meta[t_idx - 2][6] if (t_idx - 2) in local_meta else {}
-            denom_b = max(1, b_steps)
-
-            bf = [0] * 71
-            bt1_past = [0] * 71
-            for k_i, d_l in enumerate(w_lists):
-                nxt_ws = w_sets[k_i + 1] if k_i < trans_cnt else None
-                is_past = (k_i < trans_cnt - 1)
-                for b in d_l:
-                    bf[b] += 1
-                    if is_past and nxt_ws is not None and b in nxt_ws:
-                        bt1_past[b] += 1
-
-            cands = []
-            for p_i in range(20):
-                pos_nr = p_i + 1
-                ball = curr_nums[p_i]
-                z_id = 0 if pos_nr <= 7 else (1 if pos_nr <= 14 else 2)
-
-                pw_h = white_w[pos_nr]
-                pw_rate = pw_h / trans_cnt
-                pw_rel = pw_h / float(max_w)
-                w15_h = white_15[pos_nr]
-                w15_ratio = w15_h / float(max_w15)
-
-                s_d1, s_d2, s_d3 = sq1[pos_nr], sq2[pos_nr], sq3[pos_nr]
-                o_r3 = (1 if s_d1 else 0) + (1 if s_d2 else 0) + (1 if s_d3 else 0)
-                s_adj = (pos_nr > 1 and sq1[pos_nr - 1]) or (pos_nr < 20 and sq1[pos_nr + 1])
-
-                bf_w = bf[ball]
-                bf_rate = bf_w / float(w_size)
-                bt1_p = bt1_past[ball]
-
-                in_p1 = (ball in p1_set)
-                in_p2 = (ball in p2_set)
-                in_p3 = (ball in p3_set)
-                streak = 1 + (1 if in_p1 else 0) + (1 if (in_p1 and in_p2) else 0) + (1 if (in_p1 and in_p2 and in_p3) else 0)
-
-                m_ball, m_cnt = pos_modes[pos_nr]
-                is_ex_mode = (ball == m_ball and m_cnt >= 2)
-                in_modes = (ball in all_modes)
-
-                mc = blue_col[pos_nr]
-                b_rate = blue_hits[mc] / denom_b
-                b_u1 = prev1_b.get(mc, False)
-                b_u2 = prev2_b.get(mc, False)
-
-                is_sl = (mc == 1 and b_rate >= 0.45) or ((not in_p1) and bt1_p >= 2 and (in_modes or is_ex_mode))
-
-                if 0.33 <= pw_rate <= 0.65:
-                    pts_own = 22.0 + (pw_rel * 8.0)
-                elif pw_rate > 0.65:
-                    pts_own = 23.0 + (pw_rel * 3.0)
-                else:
-                    pts_own = (pw_rate / 0.33) * 19.0 + (pw_rel * 3.0)
-                pillar_pos = pts_own + (w15_ratio * 9.0)
-
-                if s_d1 and b_u1: pts_n = 15.5
-                elif s_d1: pts_n = 13.5
-                elif b_u1: pts_n = 11.5
-                elif s_d2 and b_u2: pts_n = 9.5
-                elif s_d2 or b_u2: pts_n = 6.5
-                elif s_adj: pts_n = 3.0
-                else: pts_n = 0.0
-                pts_blue = min(18.0, (b_rate / 0.50) * 15.5 + (2.5 if (mc <= 6 and b_rate >= 0.30) else 0.0))
-                pillar_node = max(0.0, (pts_n * 0.95) + pts_blue - (3.5 if (s_d1 and s_d2 and s_d3) else 0.0))
-
-                is_over = (bf_rate >= 0.80)
-                is_hot = (0.67 < bf_rate < 0.80)
-                is_gold = (0.28 <= bf_rate <= 0.67) and (bt1_p >= 1 or bf_w >= 2)
-                if is_over: pts_w = -5.5
-                elif streak >= 4: pts_w = 8.5 if is_sl else 6.0
-                elif is_hot and not in_p1: pts_w = 16.5
-                elif is_hot: pts_w = 10.5
-                elif is_gold and not in_p1: pts_w = 16.0
-                elif is_gold: pts_w = 13.0
-                elif not in_p1 and (s_d1 or pw_rate >= 0.40): pts_w = 13.5
-                elif in_p1 and (s_d1 or pw_rate >= 0.40): pts_w = 10.5
-                elif 0.20 <= bf_rate <= 0.67: pts_w = 9.5 if not in_p1 else 7.5
-                else: pts_w = 6.0
-
-                pts_rep = min(9.5, bt1_p * 3.5 + (1.0 if (in_p1 and bt1_p >= 1) else 0.0))
-                pts_mode = 3.5 if is_ex_mode else (2.0 if in_modes else 0.0)
-
-                cold = 0.0
-                if not is_sl:
-                    if o_r3 == 0 and blue_r2[mc] == 0: cold -= 6.5
-                    if w15_h <= 1 and n15_tr >= 12 and not s_d1: cold -= 5.0
-
-                sc_val = round(min(98.0, max(5.0, (pillar_pos * 0.82) + pillar_node + pts_w + pts_rep + pts_mode + cold)), 1)
-                cands.append((sc_val, 1 if is_over else 0, in_p1, pw_rate, b_rate, ball, z_id, is_sl))
-
-            cands.sort(key=lambda x: (-x[0], x[1], x[2], -x[3], -x[4]))
-
-            # Selekcja Mieszana TOP 3 (max 1 🔴 w #1+#2 + 3 strefy)
-            used = set()
-            zone_cnt = [0, 0, 0]
-            red_cnt = 0
-            picked = []
-
-            def pick(fn):
-                for idx, c in enumerate(cands):
-                    if idx not in used and fn(c):
-                        return idx
-                return None
-
-            i1 = 0
-            c1 = cands[i1]; picked.append(c1); used.add(i1); zone_cnt[c1[6]] += 1
-            if c1[2]: red_cnt += 1
-
-            i2 = pick(lambda c: c[6] != c1[6] and (red_cnt == 0 or not c[2]))
-            if i2 is None: i2 = pick(lambda c: red_cnt == 0 or not c[2])
-            if i2 is None: i2 = pick(lambda c: c[6] != c1[6])
-            if i2 is None: i2 = pick(lambda c: True)
-            c2 = cands[i2]; picked.append(c2); used.add(i2); zone_cnt[c2[6]] += 1
-            if c2[2]: red_cnt += 1
-
-            missing_z = [z for z in (0, 1, 2) if zone_cnt[z] == 0]
-            best_rem = max(c[0] for i, c in enumerate(cands) if i not in used)
-            i3 = None
-            if missing_z:
-                mz = missing_z[0]
-                i3 = pick(lambda c: c[6] == mz and (red_cnt < 2 or not c[2] or c[7]) and c[0] >= best_rem - 10.0)
-            if i3 is None:
-                i3 = pick(lambda c: zone_cnt[c[6]] < 2 and (red_cnt < 2 or not c[2] or c[7]))
-            if i3 is None:
-                i3 = pick(lambda c: True)
-            picked.append(cands[i3])
-
-            res = [picked[0][5], picked[1][5], picked[2][5]]
-            cache_top3[t_idx] = res
-            return res
-
-        return get_top3
-
-    def analyze_gaps(flags):
-        n = len(flags)
-        hits_idx = [i for i, f in enumerate(flags) if f]
-        max_g = cur_g = 0
-        for f in flags:
-            if not f:
-                cur_g += 1
-                if cur_g > max_g:
-                    max_g = cur_g
-            else:
-                cur_g = 0
-        if len(hits_idx) >= 2:
-            gaps = [hits_idx[j] - hits_idx[j - 1] - 1 for j in range(1, len(hits_idx))]
-            avg_g = sum(gaps) / len(gaps)
-            curr_gap = (n - 1) - hits_idx[-1]
-        elif len(hits_idx) == 1:
-            avg_g = float(max_g)
-            curr_gap = (n - 1) - hits_idx[0]
-        else:
-            avg_g = float(n)
-            curr_gap = n
-        return len(hits_idx), avg_g, max_g, curr_gap
-
-    # -----------------------------------------------------------------
-    # INKREMENTALNY SYMULATOR 5 STRATEGII (ZERO PODGLĄDANIA PRZYSZŁOŚCI)
-    # -----------------------------------------------------------------
     strat_meta = [
-        ("v40", "🔁 Powtórki V40 (O.7)", "20 kul z T", "#ffd166"),
-        ("sleep", "😴 Najdłużej Śpiące", "70 kul — max przerwa", "#4cc9f0"),
-        ("markov", "🔗 Następniki Markowa", "70×70 — przejścia T➔T+1", "#c77dff"),
-        ("cooc", "🤝 Towarzysze (Pary)", "#1 z V40 + 2 współwystępujące", "#00e676"),
-        ("mix21", "⚡ Miks 2+1 (Pełna pula)", "2 powtórki V40 + 1 śpiąca", "#ff9f1c"),
+        ("v40", "🔁 Powtórki V40 (O.7)", "#ffd166"),
+        ("sleep", "😴 Najdłużej Śpiące", "#4cc9f0"),
+        ("markov", "🔗 Następniki Markowa", "#c77dff"),
+        ("cooc", "🤝 Towarzysze (Pary)", "#00e676"),
+        ("mix21", "⚡ Miks 2+1", "#ff9f1c"),
     ]
 
-    def run_5_strategies(eval_start_idx):
-        v40_fn = build_v40_o7_fast(eval_start_idx)
+    def run_5_strategies(eval_start_idx, reuse_scorer=None):
+        v40_sc = reuse_scorer if reuse_scorer is not None else build_v40_scorer(
+            all_lists, all_sets, w_size=7, earliest_eval_idx=eval_start_idx, engine_mode="hybrid", pair_mode="mixed_div"
+        )
 
         last_seen = [-1] * 71
         ball_cnt = [0] * 71
@@ -2149,11 +1533,10 @@ def render_strategy_arena(df_full):
                     for b in curr:
                         rt[b] += 1
 
-        # Rozgrzewka historii 0 .. eval_start_idx - 1
         for t_i in range(eval_start_idx):
             step_state(t_i)
 
-        picks_by_strat = {k: [] for k, _, _, _ in strat_meta}
+        picks_by_strat = {k: [] for k, _, _ in strat_meta}
         live_picks = {}
         live_notes = {}
 
@@ -2161,17 +1544,15 @@ def render_strategy_arena(df_full):
             step_state(t_c)
             curr = all_lists[t_c]
 
-            # 1) V40 (O.7)
-            p_v40 = v40_fn(t_c)
+            cands_v40, _, _, _, _ = v40_sc(t_c, return_df=False)
+            p_v40 = [int(cands_v40[0]["Kula"]), int(cands_v40[1]["Kula"]), int(cands_v40[2]["Kula"])]
 
-            # 2) Najdłużej Śpiące (1..70)
             sleep_ranked = sorted(
                 range(1, 71),
                 key=lambda b: (-(t_c - last_seen[b] if last_seen[b] >= 0 else t_c + 1), ball_cnt[b], b)
             )
             p_sleep = sleep_ranked[:3]
 
-            # 3) Następniki Markowa (70x70)
             m_scores = [0.0] * 71
             for x in curr:
                 oc = out_cnt[x]
@@ -2181,10 +1562,8 @@ def render_strategy_arena(df_full):
                     for y in range(1, 71):
                         if rt[y]:
                             m_scores[y] += rt[y] * inv
-            markov_ranked = sorted(range(1, 71), key=lambda y: (-m_scores[y], -ball_cnt[y], y))
-            p_markov = markov_ranked[:3]
+            p_markov = sorted(range(1, 71), key=lambda y: (-m_scores[y], -ball_cnt[y], y))[:3]
 
-            # 4) Towarzysze (#1 z V40 + 2 najczęściej losowane razem z nią)
             anchor = p_v40[0]
             rc_anchor = cooc[anchor]
             comp_ranked = sorted(
@@ -2192,16 +1571,11 @@ def render_strategy_arena(df_full):
                 key=lambda b: (-rc_anchor[b], -ball_cnt[b], b)
             )
             p_cooc = [anchor, comp_ranked[0], comp_ranked[1]]
-
-            # 5) Miks 2+1 (2 powtórki V40 + 1 najdłużej śpiąca)
             p_mix = [p_v40[0], p_v40[1], p_sleep[0]]
 
             bundle = {
-                "v40": p_v40,
-                "sleep": p_sleep,
-                "markov": p_markov,
-                "cooc": p_cooc,
-                "mix21": p_mix,
+                "v40": p_v40, "sleep": p_sleep, "markov": p_markov,
+                "cooc": p_cooc, "mix21": p_mix,
             }
 
             if t_c < latest_idx:
@@ -2211,14 +1585,13 @@ def render_strategy_arena(df_full):
                 live_picks = bundle
                 g_sl = [t_c - last_seen[b] if last_seen[b] >= 0 else n_draws for b in p_sleep]
                 live_notes = {
-                    "v40": "3 kule z ost. losowania T (Okno 7)",
+                    "v40": "Okno 7 (spójne z Kartą Decyzyjną)",
                     "sleep": f"przerwy: {g_sl[0]}g · {g_sl[1]}g · {g_sl[2]}g",
-                    "markov": f"najczęstsze po 20 kulach z #{last_draw_id}",
+                    "markov": f"po zestawie #{last_draw_id}",
                     "cooc": f"baza {anchor:02d} + pary ({rc_anchor[p_cooc[1]]}x, {rc_anchor[p_cooc[2]]}x)",
-                    "mix21": f"para V40 ({p_v40[0]:02d},{p_v40[1]:02d}) + śpiąca {p_sleep[0]:02d} ({g_sl[0]}g)",
+                    "mix21": f"V40 ({p_v40[0]:02d},{p_v40[1]:02d}) + śpiąca {p_sleep[0]:02d} ({g_sl[0]}g)",
                 }
 
-        # Top 10 najdłużej śpiących kul (Radar Przerw 1–70)
         sleep_radar_rows = []
         top10_sleep = sorted(
             range(1, 71),
@@ -2229,75 +1602,61 @@ def render_strategy_arena(df_full):
             avg_g = (n_draws - ball_cnt[b]) / max(1, ball_cnt[b])
             last_str = f"#{all_ids[last_seen[b]]}" if last_seen[b] >= 0 else "brak"
             sleep_radar_rows.append({
-                "Kula": b,
-                "Nie była": f"{gap_now} gier",
-                "Śr. przerwa": f"{avg_g:.1f}g",
-                "Ostatnio": last_str,
+                "Kula": b, "Nie była": f"{gap_now}g", "Śr.": f"{avg_g:.1f}g", "Ostatnio": last_str,
             })
 
         return picks_by_strat, live_picks, live_notes, pd.DataFrame(sleep_radar_rows)
 
-    # -----------------------------------------------------------------
-    # 1) SZYBKI WIDOK NA ŻYWO (OST. 30 GIER + TYPY NA NAJBLIŻSZE LOSOWANIE)
-    # -----------------------------------------------------------------
     recent_start = max(40, latest_idx - 30)
-    rec_picks, live_picks, live_notes, df_sleep_radar = run_5_strategies(recent_start)
+    rec_picks, live_picks, live_notes, df_sleep_radar = run_5_strategies(recent_start, reuse_scorer=shared_o7_live)
 
     cards_html_parts = []
-    for sk, s_name, s_desc, s_col in strat_meta:
+    for sk, s_name, s_col in strat_meta:
         hist_30 = rec_picks[sk]
         n30 = max(1, len(hist_30))
-        h2_30 = 0
-        h3_30 = 0
+        h2_30 = h3_30 = 0
         for t_c, blist in hist_30:
             nxt = all_sets[t_c + 1]
             hc = sum(1 for b in blist if b in nxt)
-            if hc >= 2: h2_30 += 1
-            if hc == 3: h3_30 += 1
+            if hc >= 2:
+                h2_30 += 1
+            if hc == 3:
+                h3_30 += 1
 
-        balls_live = live_picks[sk]
         pills = " ".join(
-            f"<span style='display:inline-block; min-width:42px; text-align:center; background:#e63946; color:#fff; "
-            f"font-weight:900; font-size:20px; padding:4px 10px; border-radius:8px; border:2px solid {s_col};'>{b:02d}</span>"
-            for b in balls_live
+            f"<span style='display:inline-block; min-width:38px; text-align:center; background:#e63946; color:#fff; "
+            f"font-weight:900; font-size:18px; padding:3px 8px; border-radius:8px; border:2px solid {s_col};'>{b:02d}</span>"
+            for b in live_picks[sk]
         )
         cards_html_parts.append(
             f"<div style='background:#131722; border-left:4px solid {s_col}; border-top:1px solid #2a3040; "
-            f"border-right:1px solid #2a3040; border-bottom:1px solid #2a3040; border-radius:10px; padding:10px 12px; margin-bottom:8px;'>"
-            f"<div style='display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:7px;'>"
+            f"border-right:1px solid #2a3040; border-bottom:1px solid #2a3040; border-radius:10px; padding:9px 11px; margin-bottom:8px;'>"
+            f"<div style='display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;'>"
             f"<span style='font-size:13px; font-weight:900; color:{s_col};'>{s_name}</span>"
-            f"<span style='font-size:11px; color:#d0d7de; background:#1e2536; padding:2px 7px; border-radius:6px; white-space:nowrap;'>"
+            f"<span style='font-size:11px; color:#d0d7de; background:#1e2536; padding:2px 6px; border-radius:6px; white-space:nowrap;'>"
             f"30g: <b>{h2_30}/{n30}</b> ({h2_30/n30*100:.0f}%) | 3/3: <b>{h3_30}x</b></span>"
             f"</div>"
-            f"<div style='display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;'>"
+            f"<div style='display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px;'>"
             f"<div style='display:flex; gap:6px;'>{pills}</div>"
             f"<div style='font-size:11px; color:#9da3af;'>{live_notes[sk]}</div>"
             f"</div></div>"
         )
 
-    st.markdown(f"#### 📱 Typy 5 Strategii na #{target_draw_id} (widok smartfon)")
+    st.markdown(f"##### 📱 Typy 5 Strategii na #{target_draw_id} ({target_time_str})")
     st.markdown("".join(cards_html_parts), unsafe_allow_html=True)
 
-    # -----------------------------------------------------------------
-    # 2) PEŁNY TEST CAŁEJ BAZY (~1000+ GIER) — KOMPAKTOWA TABELA POD TELEFON
-    # -----------------------------------------------------------------
-    warmup = max(40, min(100, n_draws // 5))
-    arena_n = latest_idx - warmup
-
+    arena_n = latest_idx - shared_warmup
     if st.button(
-        f"🏟️ Porównaj wszystkie 5 strategii na całej bazie ({arena_n} gier)",
-        type="primary",
-        use_container_width=True,
-        key="arena_run_full_btn"
+        f"🏟️ Porównaj 5 strategii na całej bazie ({arena_n} gier)",
+        type="primary", use_container_width=True, key="v402_arena_run_btn"
     ):
         with st.spinner(f"Liczę krocząco 5 strategii na {arena_n} losowaniach..."):
-            full_picks, _, _, _ = run_5_strategies(warmup)
+            full_picks, _, _, _ = run_5_strategies(shared_warmup, reuse_scorer=None)
             rows_arena = []
-            for sk, s_name, _, _ in strat_meta:
+            for sk, s_name, _ in strat_meta:
                 plist = full_picks[sk]
                 flags_2p = []
-                cnt_3z3 = 0
-                pair_wins = 0
+                cnt_3z3 = pair_wins = 0
                 pair_tot = len(plist) * 3
 
                 for t_c, blist in plist:
@@ -2310,15 +1669,14 @@ def render_strategy_arena(df_full):
                     elif hc == 2:
                         pair_wins += 1
 
-                hits_2p, avg_g, max_g, curr_g = analyze_gaps(flags_2p)
+                g = _analyze_gaps(flags_2p)
                 eff_100 = (pair_wins / max(1, pair_tot)) * 100.0
-                short_name = s_name.split(" (")[0]
                 rows_arena.append({
-                    "Strategia": short_name,
+                    "Strategia": s_name.split(" (")[0],
                     "raw_eff": eff_100,
-                    "2+/3 (%)": f"{hits_2p}x ({hits_2p/arena_n*100:.1f}%)",
+                    "2+/3 (%)": f"{g['hits']}x ({g['hits']/arena_n*100:.1f}%)",
                     "3/3": f"{cnt_3z3}x",
-                    "Śr. / MAX": f"{avg_g:.1f}g / {max_g}g",
+                    "Śr. / MAX": f"{g['avg_gap']:.1f}g / {g['max_gap']}g",
                     "Na 100 par": f"{eff_100:.2f}%",
                 })
 
@@ -2332,39 +1690,31 @@ def render_strategy_arena(df_full):
                 "Na 100 par": "7.87%",
             })
 
-            st.session_state["arena_df"] = pd.DataFrame(rows_arena).drop(columns=["raw_eff"])
-            st.session_state["arena_msg"] = (
-                f"🏆 **Wynik Areny ({arena_n} gier):** Lider: **{best_row['Strategia']}** — "
-                f"dublety `2+/3`: **{best_row['2+/3 (%)']}**, pełne `3/3`: **{best_row['3/3']}**, "
+            st.session_state["v402_arena_df"] = pd.DataFrame(rows_arena).drop(columns=["raw_eff"])
+            st.session_state["v402_arena_msg"] = (
+                f"🏆 **Arena ({arena_n}g):** Lider: **{best_row['Strategia']}** — "
+                f"`2+/3`: **{best_row['2+/3 (%)']}**, `3/3`: **{best_row['3/3']}**, "
                 f"przerwa: **{best_row['Śr. / MAX']}**, jakość: **{best_row['Na 100 par']}** (teoria `7.87%`)."
             )
 
-    if "arena_msg" in st.session_state:
-        st.success(st.session_state["arena_msg"])
-    if "arena_df" in st.session_state:
-        st.dataframe(st.session_state["arena_df"], hide_index=True, use_container_width=True)
+    if "v402_arena_msg" in st.session_state:
+        st.success(st.session_state["v402_arena_msg"])
+    if "v402_arena_df" in st.session_state:
+        st.dataframe(st.session_state["v402_arena_df"], hide_index=True, use_container_width=True)
 
-    # -----------------------------------------------------------------
-    # 3) RADAR ŚPIĄCYCH KUL (TOP 10 Z 70) + PODGLĄD 20 GIER DOWOLNEJ STRATEGII
-    # -----------------------------------------------------------------
-    with st.expander("😴 Radar Śpiących Kul (Top 10 z 70) + Ostatnie 20 gier wybranej strategii", expanded=False):
-        st.markdown("##### 😴 10 kul z najdłuższą przerwą (z pełnych 70)")
+    with st.expander("😴 Radar Śpiących (Top 10 z 70) + Ostatnie 20 gier", expanded=False):
+        st.markdown("##### 😴 10 kul z najdłuższą przerwą")
         st.dataframe(df_sleep_radar, hide_index=True, use_container_width=True)
 
         st.markdown("##### 📋 Ostatnie 20 losowań — wybierz strategię")
-        s_labels = {s_name.split(" (")[0]: sk for sk, s_name, _, _ in strat_meta}
+        s_labels = {s_name.split(" (")[0]: sk for sk, s_name, _ in strat_meta}
         sel_s_lbl = st.radio(
-            "Strategia do podglądu:",
-            options=list(s_labels.keys()),
-            index=1,
-            horizontal=True,
-            key="arena_hist_pick",
-            label_visibility="collapsed"
+            "Strategia:", options=list(s_labels.keys()), index=0,
+            horizontal=True, key="v402_arena_hist_pick", label_visibility="collapsed"
         )
         sel_sk = s_labels[sel_s_lbl]
-        hist_20 = rec_picks[sel_sk][-20:][::-1]
         h_rows = []
-        for t_c, blist in hist_20:
+        for t_c, blist in rec_picks[sel_sk][-20:][::-1]:
             nxt = all_sets[t_c + 1]
             hc = sum(1 for b in blist if b in nxt)
             b_str = " · ".join(f"{b:02d}{'🟩' if b in nxt else ''}" for b in blist)
@@ -2376,5 +1726,238 @@ def render_strategy_arena(df_full):
             })
         st.dataframe(pd.DataFrame(h_rows), hide_index=True, use_container_width=True)
 
-# Wywołanie modułu Arena 5 Strategii:
-render_strategy_arena(df)
+
+# =====================================================================
+# ZAKŁADKA 3: AUDYT LOSOWOŚCI (W PEŁNI PIONOWY POD SMARTFON)
+# =====================================================================
+def render_randomness_audit(df_full):
+    n_draws = len(df_full)
+    if n_draws < 50:
+        st.warning(f"Za mało danych do audytu ({n_draws} losowań; wymagane min. 50).")
+        return
+
+    st.caption(f"Weryfikacja losowości na **{n_draws}** losowaniach. **p ≥ 0.05** = zgodne z losowością; **p < 0.05** = odchylenie.")
+
+    if not st.button(f"🧪 Uruchom Audyt Losowości ({n_draws} gier)", type="primary", use_container_width=True, key="v402_audit_run_btn"):
+        if "v402_audit_res" not in st.session_state:
+            return
+    else:
+        def norm_p_two_sided(z_val):
+            return math.erfc(abs(z_val) / math.sqrt(2.0))
+
+        def chi2_p_right(x_val, df_val):
+            if x_val <= 0:
+                return 1.0
+            try:
+                from scipy.stats import chi2
+                return float(chi2.sf(x_val, df_val))
+            except Exception:
+                a = 2.0 / (9.0 * df_val)
+                z = ((x_val / df_val) ** (1.0 / 3.0) - (1.0 - a)) / math.sqrt(a)
+                return 0.5 * math.erfc(z / math.sqrt(2.0))
+
+        all_lists = df_full["numbers_list"].tolist()
+        all_sets = df_full["numbers_set"].tolist()
+        p_base = 20.0 / 70.0
+        q_base = 50.0 / 70.0
+
+        counts = [0] * 71
+        for d_set in all_sets:
+            for b in d_set:
+                counts[b] += 1
+
+        exp_ball = n_draws * p_base
+        se_ball = math.sqrt(n_draws * p_base * q_base)
+        chi2_naive = sum(((counts[b] - exp_ball) ** 2) / exp_ball for b in range(1, 71))
+        chi2_stat = chi2_naive * (69.0 / 50.0)
+        p_chi2 = chi2_p_right(chi2_stat, 69)
+
+        ball_rows = []
+        for b in range(1, 71):
+            z_b = (counts[b] - exp_ball) / se_ball
+            ball_rows.append({
+                "Kula": b,
+                "raw_cnt": counts[b],
+                "Traf. (%)": f"{counts[b]} ({counts[b] / n_draws * 100:.1f}%)",
+                "Z": round(z_b, 2),
+                "p-val": round(norm_p_two_sided(z_b), 3),
+            })
+        df_balls_sorted = pd.DataFrame(ball_rows).sort_values("raw_cnt", ascending=False).drop(columns=["raw_cnt"])
+        n_balls_sig = sum(1 for r in ball_rows if abs(r["Z"]) >= 1.96)
+
+        mu_rep = (20.0 * 20.0) / 70.0
+        var_rep = 10000.0 / 3381.0
+
+        reps_t1 = [len(all_sets[i].intersection(all_sets[i + 1])) for i in range(n_draws - 1)]
+        n_t1 = len(reps_t1)
+        avg_r1 = sum(reps_t1) / n_t1
+        z_r1 = (avg_r1 - mu_rep) / math.sqrt(var_rep / n_t1)
+        p_r1 = norm_p_two_sided(z_r1)
+
+        reps_t2 = [len(all_sets[i].intersection(all_sets[i + 2])) for i in range(n_draws - 2)]
+        n_t2 = len(reps_t2)
+        avg_r2 = sum(reps_t2) / n_t2
+        z_r2 = (avg_r2 - mu_rep) / math.sqrt(var_rep / n_t2)
+        p_r2 = norm_p_two_sided(z_r2)
+
+        hit_after_in = sum(reps_t1)
+        prob_after_in = hit_after_in / (n_t1 * 20)
+        prob_after_out = (n_t1 * 20 - hit_after_in) / (n_t1 * 50)
+
+        win_len = 7
+        bucket_tot = {k: 0 for k in range(5)}
+        bucket_hit = {k: 0 for k in range(5)}
+        freq_win = [0] * 71
+        for i in range(win_len):
+            for b in all_sets[i]:
+                freq_win[b] += 1
+
+        for t_i in range(win_len - 1, n_draws - 1):
+            nxt_set = all_sets[t_i + 1]
+            for b in range(1, 71):
+                bk = freq_win[b] if freq_win[b] < 4 else 4
+                bucket_tot[bk] += 1
+                if b in nxt_set:
+                    bucket_hit[bk] += 1
+            for b in all_sets[t_i - win_len + 1]:
+                freq_win[b] -= 1
+            for b in nxt_set:
+                freq_win[b] += 1
+
+        bucket_labels = {0: "0x (zimna)", 1: "1x", 2: "2x (norma)", 3: "3x", 4: "4x+ (gorąca)"}
+        hot_rows = []
+        for bk in range(5):
+            tot_b = bucket_tot[bk]
+            if tot_b == 0:
+                continue
+            rate_b = bucket_hit[bk] / tot_b
+            z_bk = (rate_b - p_base) / math.sqrt(p_base * q_base / tot_b)
+            hot_rows.append({
+                "Stan (7g)": bucket_labels[bk],
+                "Traf.": f"{rate_b * 100:.2f}%",
+                "vs 28.6%": f"{(rate_b - p_base) * 100:+.2f}",
+                "p-val": round(norm_p_two_sided(z_bk), 3),
+            })
+
+        pos_hits = [0] * 20
+        for i in range(n_draws - 1):
+            curr_l = all_lists[i]
+            nxt_s = all_sets[i + 1]
+            for p_idx in range(20):
+                if curr_l[p_idx] in nxt_s:
+                    pos_hits[p_idx] += 1
+
+        pos_rows = []
+        se_pos = math.sqrt(p_base * q_base / n_t1)
+        for p_idx in range(20):
+            rate_p = pos_hits[p_idx] / n_t1
+            z_p = (rate_p - p_base) / se_pos
+            pos_rows.append({
+                "Poz.": f"P{p_idx + 1:02d}",
+                "Traf. (%)": f"{rate_p * 100:.1f}%",
+                "Z": round(z_p, 2),
+                "p-val": round(norm_p_two_sided(z_p), 3),
+            })
+        df_pos = pd.DataFrame(pos_rows).sort_values("Z", ascending=False)
+        n_pos_sig = sum(1 for r in pos_rows if abs(r["Z"]) >= 1.96)
+
+        st.session_state["v402_audit_res"] = {
+            "chi2_stat": chi2_stat, "p_chi2": p_chi2, "n_balls_sig": n_balls_sig,
+            "avg_r1": avg_r1, "p_r1": p_r1, "avg_r2": avg_r2, "p_r2": p_r2,
+            "prob_after_in": prob_after_in, "prob_after_out": prob_after_out,
+            "df_top_balls": df_balls_sorted.head(5), "df_bot_balls": df_balls_sorted.tail(5),
+            "df_hot": pd.DataFrame(hot_rows), "df_pos": df_pos, "n_pos_sig": n_pos_sig,
+        }
+
+    res = st.session_state["v402_audit_res"]
+
+    def verdict(p_val):
+        return "✅ Losowe" if p_val >= 0.05 else "⚠️ p<0.05"
+
+    summary_df = pd.DataFrame([
+        {"Test": "1. Równom. 1–70", "Wynik": f"χ²={res['chi2_stat']:.1f} (~69)", "p-val": f"{res['p_chi2']:.3f}", "Ocena": verdict(res["p_chi2"])},
+        {"Test": "2a. Powt. T➔T+1", "Wynik": f"{res['avg_r1']:.2f} (5.71)", "p-val": f"{res['p_r1']:.3f}", "Ocena": verdict(res["p_r1"])},
+        {"Test": "2b. Echo T➔T+2", "Wynik": f"{res['avg_r2']:.2f} (5.71)", "p-val": f"{res['p_r2']:.3f}", "Ocena": verdict(res["p_r2"])},
+        {"Test": "2c. Autokor. 1", "Wynik": f"{res['prob_after_in']*100:.1f}% vs {res['prob_after_out']*100:.1f}%", "p-val": f"{res['p_r1']:.3f}", "Ocena": verdict(res["p_r1"])},
+    ])
+
+    st.markdown("##### 📋 Główne testy losowości")
+    st.dataframe(summary_df, hide_index=True, use_container_width=True)
+
+    st.markdown("##### 🔥 Test 3: Gorące vs zimne kule (okno 7g)")
+    st.dataframe(res["df_hot"], hide_index=True, use_container_width=True)
+
+    st.markdown(f"##### 🎯 Test 4: Pozycje 1–20 (istotnych: {res['n_pos_sig']}/20, losowo ~1)")
+    st.dataframe(res["df_pos"], hide_index=True, use_container_width=True, height=320)
+
+    st.markdown(f"##### 🎱 Skrajne kule 1–70 (poza ±1.96σ: {res['n_balls_sig']}/70, losowo ~3.5)")
+    st.caption("5 najczęstszych:")
+    st.dataframe(res["df_top_balls"], hide_index=True, use_container_width=True)
+    st.caption("5 najrzadszych:")
+    st.dataframe(res["df_bot_balls"], hide_index=True, use_container_width=True)
+
+
+# =====================================================================
+# GŁÓWNY PANEL V40.2 MOBILE: PASEK AKTUALNOŚCI + ODŚWIEŻ + 3 ZAKŁADKI
+# =====================================================================
+def render_v402_mobile_panel(df_full):
+    st.divider()
+    n_draws = len(df_full)
+    if n_draws < 110:
+        st.warning(f"Za mało danych w bazie ({n_draws}), aby uruchomić panel V40.2 (wymagane min. 110 losowań).")
+        return
+
+    all_lists = df_full["numbers_list"].tolist()
+    all_sets = df_full["numbers_set"].tolist()
+    all_ids = df_full["draw_id"].tolist()
+    all_times = df_full["draw_time"].tolist()
+    latest_idx = n_draws - 1
+
+    last_draw_id = int(all_ids[latest_idx])
+    target_draw_id = last_draw_id + 1
+    last_time_str = str(all_times[latest_idx]).strip()
+    target_time_str, delay_min, now_str = _check_draw_freshness(last_time_str)
+
+    # Pasek aktualności + ręczne odświeżenie
+    if st.button("🔄 Odśwież wyniki teraz", type="primary", use_container_width=True, key="v402_refresh_now_btn"):
+        try:
+            st.cache_data.clear()
+        except Exception:
+            pass
+        for k_clr in ["v402_sim_df", "v402_sim_msg", "v402_arena_df", "v402_arena_msg", "v402_audit_res"]:
+            st.session_state.pop(k_clr, None)
+        st.rerun()
+
+    if delay_min is not None and delay_min >= 1.0:
+        st.warning(
+            f"⏰ **Uwaga ({now_str}):** docelowe losowanie **#{target_draw_id} ({target_time_str})** prawdopodobnie już się zamknęło "
+            f"(ostatnie pobrane: #{last_draw_id} z {last_time_str}). Kliknij **„Odśwież wyniki teraz”**, aby dociągnąć nowe wyniki."
+        )
+    elif delay_min is not None:
+        st.success(f"🟢 **Dane aktualne ({now_str}):** ostatnie losowanie **#{last_draw_id} ({last_time_str})** ➔ typ na **#{target_draw_id} ({target_time_str})**.")
+
+    # Wspólna próbka testowa i jednorazowe zbudowanie silnika Okna 7 dla widoku na żywo
+    shared_warmup = max(70, min(100, n_draws // 5))
+    live_earliest = max(35, latest_idx - 42)
+    shared_o7_live = build_v40_scorer(
+        all_lists, all_sets, w_size=7, earliest_eval_idx=live_earliest, engine_mode="hybrid", pair_mode="mixed_div"
+    )
+
+    tab_dec, tab_arena, tab_audit = st.tabs([
+        "🎯 Decyzja (O.7)",
+        "🏟️ Arena 5 Strategii",
+        "🧪 Audyt Losowości",
+    ])
+
+    with tab_dec:
+        render_prediction_algorithm(df_full, shared_o7_live=shared_o7_live, shared_warmup=shared_warmup)
+
+    with tab_arena:
+        render_strategy_arena(df_full, shared_o7_live=shared_o7_live, shared_warmup=shared_warmup)
+
+    with tab_audit:
+        render_randomness_audit(df_full)
+
+
+# Wywołanie całego panelu V40.2 Mobile:
+render_v402_mobile_panel(df)
