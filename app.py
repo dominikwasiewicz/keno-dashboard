@@ -10,7 +10,7 @@ import streamlit.components.v1 as components
 from bs4 import BeautifulSoup
 
 # =====================================================================
-# KONFIGURACJA STRONY (MOBILE-FIRST)
+# KONFIGURACJA STRONY (MOBILE-FIRST, JASNY I CIEMNY MOTYW)
 # =====================================================================
 st.set_page_config(
     page_title="Keno AI Panel (Mobile)",
@@ -19,7 +19,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Stylizacja przyjazna dla telefonu (duże kule, brak ścisku, responsywne karty)
+# Stylizacja o wysokim kontraście — czytelna zarówno w trybie jasnym, jak i ciemnym
 st.markdown(
     """
     <style>
@@ -31,12 +31,13 @@ st.markdown(
         max-width: 860px !important;
     }
     .keno-card {
-        background: linear-gradient(145deg, #161b26, #11151e);
-        border: 1px solid #2b3345;
+        background: linear-gradient(145deg, #161d2b, #0f141f);
+        border: 1px solid #2d384f;
         border-radius: 16px;
         padding: 16px;
         margin-bottom: 14px;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
+        color: #f1f5f9;
     }
     .keno-balls-wrap {
         display: flex;
@@ -50,7 +51,7 @@ st.markdown(
         height: 62px;
         border-radius: 50%;
         background: radial-gradient(circle at 30% 30%, #ffe066, #f59f00 68%, #c97a00);
-        color: #111318;
+        color: #111827;
         font-size: 26px;
         font-weight: 800;
         display: flex;
@@ -72,17 +73,19 @@ st.markdown(
         width: 28px;
         height: 28px;
         border-radius: 7px;
-        background: #1f2636;
-        border: 1px solid #354057;
-        color: #dce3f0;
+        background: #1e293b;
+        border: 1px solid #334155;
+        color: #e2e8f0;
         font-size: 12px;
         font-weight: 700;
     }
     .keno-mini-ball.hit {
-        background: rgba(0, 170, 255, 0.25);
-        border-color: #00aaff;
+        background: #0284c7;
+        border-color: #38bdf8;
         color: #ffffff;
     }
+
+    /* Czytelne etykiety (wysoki kontrast w trybie jasnym i ciemnym) */
     .badge-pill {
         display: inline-block;
         padding: 4px 10px;
@@ -91,47 +94,102 @@ st.markdown(
         font-weight: 700;
         margin-right: 6px;
         margin-bottom: 6px;
+        line-height: 1.2;
     }
-    .badge-blue { background: rgba(0, 170, 255, 0.18); color: #5cc8ff; border: 1px solid rgba(0, 170, 255, 0.45); }
-    .badge-green { background: rgba(46, 204, 113, 0.18); color: #58e394; border: 1px solid rgba(46, 204, 113, 0.45); }
-    .badge-amber { background: rgba(255, 193, 7, 0.18); color: #ffd43b; border: 1px solid rgba(255, 193, 7, 0.45); }
-    .badge-red { background: rgba(255, 82, 82, 0.18); color: #ff7b7b; border: 1px solid rgba(255, 82, 82, 0.45); }
+    .badge-green { background: #16a34a; color: #ffffff; border: 1px solid #15803d; }
+    .badge-blue  { background: #0284c7; color: #ffffff; border: 1px solid #0369a1; }
+    .badge-amber { background: #fef08a; color: #713f12; border: 1px solid #ca8a04; }
+    .badge-gray  { background: #e2e8f0; color: #334155; border: 1px solid #94a3b8; }
+    .badge-red   { background: #dc2626; color: #ffffff; border: 1px solid #b91c1c; }
 
-    /* Responsywna siatka 10x10 dla Mapy 100 losowań */
+    /* Sekcje dni i siatka 10 kolumn dla Mapy 100 losowań */
+    .session-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 560px;
+        margin: 10px auto 4px auto;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: #f1f5f9;
+        border: 1px solid #cbd5e1;
+        color: #0f172a;
+        font-size: 12px;
+        font-weight: 700;
+    }
+    .night-divider {
+        max-width: 560px;
+        margin: 12px auto 6px auto;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: #1e1b4b;
+        border: 1px solid #4338ca;
+        color: #e0e7ff;
+        font-size: 12px;
+        font-weight: 700;
+        text-align: center;
+    }
+    .gap-divider {
+        max-width: 560px;
+        margin: 12px auto 6px auto;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: #7c2d12;
+        border: 1px solid #ea580c;
+        color: #ffedd5;
+        font-size: 12px;
+        font-weight: 700;
+        text-align: center;
+    }
     .hitmap-grid {
         display: grid;
         grid-template-columns: repeat(10, 1fr);
         gap: 5px;
-        margin-top: 10px;
-        margin-bottom: 10px;
+        max-width: 560px;
+        margin: 6px auto 10px auto;
     }
     .hitmap-cell {
         aspect-ratio: 1 / 1;
-        border-radius: 7px;
+        border-radius: 8px;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
         font-weight: 800;
-        font-size: 13px;
         line-height: 1.05;
-        border: 1px solid transparent;
+        border: 1.5px solid transparent;
         user-select: none;
+        box-sizing: border-box;
     }
-    .hitmap-sub {
-        font-size: 9px;
-        font-weight: 500;
-        opacity: 0.78;
+    .hm-val {
+        font-size: 18px;
+        font-weight: 900;
     }
-    .hm-0 { background: #1a1f2b; color: #6c778f; border-color: #293142; }
-    .hm-1 { background: rgba(255, 193, 7, 0.22); color: #ffd43b; border-color: rgba(255, 193, 7, 0.55); }
-    .hm-2 { background: rgba(0, 170, 255, 0.30); color: #ffffff; border-color: #00aaff; box-shadow: 0 0 6px rgba(0,170,255,0.35); }
-    .hm-3 { background: rgba(46, 204, 113, 0.36); color: #ffffff; border-color: #2ecc71; box-shadow: 0 0 8px rgba(46,204,113,0.45); }
+    .hm-sub {
+        font-size: 9.5px;
+        font-weight: 700;
+        margin-top: 2px;
+        opacity: 0.88;
+    }
+    .hm-idx { display: none; }
+    .hm-time { display: inline; }
+
+    /* Odwrócona hierarchia kontrastu: trafienia 2 i 3+ od razu rzucają się w oczy, 0 pozostaje spokojnym tłem */
+    .hm-0 { background: #e2e8f0; color: #475569; border-color: #cbd5e1; }
+    .hm-1 { background: #fef08a; color: #713f12; border-color: #eab308; }
+    .hm-2 { background: #0284c7; color: #ffffff; border-color: #0369a1; box-shadow: 0 2px 6px rgba(2, 132, 199, 0.35); }
+    .hm-3 { background: #16a34a; color: #ffffff; border-color: #15803d; box-shadow: 0 2px 7px rgba(22, 163, 74, 0.40); }
 
     @media (max-width: 520px) {
         .keno-ball { width: 54px; height: 54px; font-size: 22px; }
-        .hitmap-cell { font-size: 11px; border-radius: 5px; }
-        .hitmap-sub { font-size: 8px; }
+        .hitmap-grid { gap: 4px; }
+        .hitmap-cell { border-radius: 6px; }
+        .hm-val { font-size: 14px; }
+        .hm-sub { font-size: 8.5px; margin-top: 1px; }
+        .hm-time { display: none; }
+        .hm-idx { display: inline; }
     }
     </style>
     """,
@@ -140,10 +198,10 @@ st.markdown(
 
 
 # =====================================================================
-# 1. POBIERANIE HISTORII LOSOWAŃ (DO 1350, ABY OCENIĆ PEŁNE 1200)
+# 1. POBIERANIE HISTORII LOSOWAŃ (DO 1400, ABY OCENIĆ 1200 DZIENNYCH)
 # =====================================================================
 @st.cache_data(ttl=90, show_spinner=False)
-def fetch_keno_full_history(target_draws: int = 1350):
+def fetch_keno_full_history(target_draws: int = 1400):
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -159,7 +217,7 @@ def fetch_keno_full_history(target_draws: int = 1350):
 
     urls = ["https://wynikikeno.pl/"]
     now = datetime.datetime.now()
-    # Keno ma ok. 260 losowań dziennie -> 9 dni daje bezpieczny zapas > 1350 losowań
+    # Keno ma ~261 losowań dziennie -> 10 dni daje bezpieczny zapas > 1400 losowań
     for days_back in range(0, 10):
         target_date = now - datetime.timedelta(days=days_back)
         formatted_date = target_date.strftime("%d-%m-%Y")
@@ -240,7 +298,72 @@ def fetch_keno_full_history(target_draws: int = 1350):
 
 
 # =====================================================================
-# 2. MATEMATYKA TEORETYCZNA (PUNKT ODNIESIENIA)
+# 2. WYKRYWANIE PRZERW NOCNYCH (23:54–06:34) I LUK W DRAW_ID
+# =====================================================================
+def _parse_hhmm(time_str: str):
+    """Zamienia HH:MM na liczbę minut od północy lub None."""
+    if not isinstance(time_str, str):
+        return None
+    m = re.match(r"^(\d{1,2}):(\d{2})$", time_str.strip())
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return hh * 60 + mm
+    return None
+
+
+def analyze_sessions(draw_ids: tuple, draw_times: tuple):
+    """
+    Analizuje ciągłość losowań:
+    - wykrywa przerwy nocne (przeskok 23:54 -> 06:34 lub cofnięcie zegara),
+    - wykrywa luki w numeracji draw_id (id_diff != 1) oraz przerwy > 45 min.
+    Zwraca:
+      valid_trans: bool[N-1] (True = ciągłe przejście w obrębie jednego dnia),
+      break_reasons: list[str] długości N-1 ("", "night", "gap"),
+      session_ids: int32[N] (numer sesji dziennej dla każdego losowania).
+    """
+    n = len(draw_ids)
+    valid_trans = np.ones(max(n - 1, 0), dtype=bool)
+    break_reasons = [""] * max(n - 1, 0)
+    session_ids = np.zeros(n, dtype=np.int32)
+
+    curr_session = 0
+    for t in range(n - 1):
+        try:
+            id_diff = int(draw_ids[t + 1]) - int(draw_ids[t])
+        except ValueError:
+            id_diff = 1
+
+        m_curr = _parse_hhmm(draw_times[t])
+        m_next = _parse_hhmm(draw_times[t + 1])
+
+        is_night = False
+        is_gap = id_diff != 1
+
+        if m_curr is not None and m_next is not None:
+            dt = m_next - m_curr
+            if dt < 0:
+                is_night = True
+            elif dt > 45:
+                is_gap = True
+
+        if is_night:
+            valid_trans[t] = False
+            break_reasons[t] = "night"
+            curr_session += 1
+        elif is_gap:
+            valid_trans[t] = False
+            break_reasons[t] = "gap"
+            curr_session += 1
+
+        session_ids[t + 1] = curr_session
+
+    return valid_trans, break_reasons, session_ids
+
+
+# =====================================================================
+# 3. MATEMATYKA TEORETYCZNA (PUNKT ODNIESIENIA)
 # =====================================================================
 def theoretical_keno_baseline(k_pick: int, max_wait: int = 10) -> dict:
     """Dokładne prawdopodobieństwa hipergeometryczne dla Keno (20 z 70)."""
@@ -265,24 +388,24 @@ def theoretical_keno_baseline(k_pick: int, max_wait: int = 10) -> dict:
 
 
 # =====================================================================
-# 3. SILNIK STRATEGII I SAMOSPRAWDZANIA (WALK-FORWARD NA 1200 LOSOWAŃ)
+# 4. SILNIK STRATEGII I SAMOSPRAWDZANIA (SESJE DZIENNE, WALK-FORWARD)
 # =====================================================================
 STRATEGY_DESCRIPTIONS = {
     "Pozycje T+1": (
-        "Twój oryginalny system stabilizacji pozycji: wybiera pozycje (1–20), "
-        "które najczęściej powtarzały swoje liczby w kolejnym losowaniu T+1."
+        "Stabilizacja pozycji: wybiera pozycje (1–20), które najczęściej "
+        "powtarzały swoje liczby w kolejnym losowaniu T+1 (bez przejść nocnych)."
     ),
     "Gorące (EWMA)": (
         "Wykładnicza średnia ważona częstotliwości — najświeższe losowania w oknie "
         "mają wyższą wagę niż starsze (momentum gorących liczb)."
     ),
     "Opóźnione (Cold Gap)": (
-        "System regresji do średniej: szuka liczb o najdłuższej przerwie od ostatniego "
+        "Regresja do średniej: szuka liczb o najdłuższej przerwie od ostatniego "
         "wystąpienia i największym deficycie w bieżącym oknie."
     ),
     "Łańcuch Markowa": (
-        "Analiza przejść T → T+1: sprawdza, które liczby historycznie najczęściej "
-        "wypadały bezpośrednio po zestawie 20 liczb z ostatniego losowania."
+        "Analiza przejść T → T+1 (tylko w obrębie jednego dnia): szuka liczb "
+        "najczęściej wypadających bezpośrednio po zestawie z ostatniego losowania."
     ),
     "Pakiety Par (Ko-wyst.)": (
         "Analiza współwystępowania: wyszukuje pary (i pasującą 3./4. liczbę), "
@@ -298,23 +421,17 @@ WINDOWS_TO_TEST = [10, 15, 20, 30, 50, 100]
 
 
 def _top_k_indices(scores_1d: np.ndarray, k: int) -> np.ndarray:
-    """Zwraca k indeksów (0..69) o najwyższych wynikach, deterministycznie."""
-    # Dodajemy mikro-tiebreaker, aby sortowanie było stabilne i powtarzalne
     idx = np.argsort(-scores_1d, kind="mergesort")[:k]
     return np.sort(idx)
 
 
 def _select_cooccurrence_k(cooc_mat: np.ndarray, freq_vec: np.ndarray, k: int) -> np.ndarray:
-    """Wybiera najsilniejszą parę z macierzy ko-występowania i dobiera kolejne liczby."""
-    # Zerujemy przekątną, by nie wybrać tej samej liczby dwa razy
     mat = cooc_mat.copy()
     np.fill_diagonal(mat, -1)
-    # Minimalny bonus za częstotliwość przy remisach
     flat_idx = int(np.argmax(mat))
     a, b = divmod(flat_idx, 70)
     chosen = [a, b]
     while len(chosen) < k:
-        # Kolejna liczba maksymalizująca sumę wspólnych trafień z już wybranymi
         affinity = mat[chosen].sum(axis=0).astype(np.float64) + 1e-4 * freq_vec
         for c in chosen:
             affinity[c] = -1e9
@@ -323,21 +440,20 @@ def _select_cooccurrence_k(cooc_mat: np.ndarray, freq_vec: np.ndarray, k: int) -
     return np.sort(np.array(chosen, dtype=np.int32))
 
 
-def _prepare_matrices(numbers_lists: list):
-    """Buduje macierze NumPy z listy posortowanych losowań (1..70)."""
+def _prepare_matrices(numbers_lists: list, valid_trans: np.ndarray):
     n_draws = len(numbers_lists)
-    P = np.array(numbers_lists, dtype=np.int32) - 1  # shape (N, 20), wartości 0..69
+    P = np.array(numbers_lists, dtype=np.int32) - 1
     B = np.zeros((n_draws, 70), dtype=np.int32)
     rows = np.repeat(np.arange(n_draws), 20)
     B[rows, P.ravel()] = 1
 
-    # Macierz powtórzeń na pozycjach: R_pos[t, p] = 1 jeśli P[t, p] wypadło w t+1
+    # R_pos[t, p] = 1 wyłącznie dla ciągłych przejść dziennych (valid_trans[t] == True)
     R_pos = np.zeros((max(n_draws - 1, 0), 20), dtype=np.int32)
     if n_draws > 1:
         next_rows = np.repeat(np.arange(1, n_draws), 20)
-        R_pos = B[next_rows, P[:-1].ravel()].reshape(n_draws - 1, 20)
+        raw_r = B[next_rows, P[:-1].ravel()].reshape(n_draws - 1, 20)
+        R_pos = raw_r * valid_trans[:, None].astype(np.int32)
 
-    # Macierz opóźnień (gap): ile losowań minęło od ostatniego trafienia każdej liczby
     gaps = np.zeros((n_draws, 70), dtype=np.int32)
     curr_gap = np.zeros(70, dtype=np.int32)
     for t in range(n_draws):
@@ -347,8 +463,17 @@ def _prepare_matrices(numbers_lists: list):
     return B, P, R_pos, gaps
 
 
-def _compute_metrics(hits_arr: np.ndarray, k_pick: int, max_wait: int = 10) -> dict:
-    """Oblicza statystyki trafień i serii do 10 losowań."""
+def _compute_metrics(
+    hits_arr: np.ndarray,
+    session_ids_arr: np.ndarray,
+    k_pick: int,
+    max_wait: int = 10,
+    latest_session_id: int = None,
+) -> dict:
+    """
+    Oblicza statystyki trafień oraz metryki okien 10-losowaniowych i przerw
+    WYŁĄCZNIE wewnątrz ciągłych sesji dziennych (bez przenoszenia serii przez noc).
+    """
     n = len(hits_arr)
     if n == 0:
         return {
@@ -359,10 +484,12 @@ def _compute_metrics(hits_arr: np.ndarray, k_pick: int, max_wait: int = 10) -> d
             "triple_pct": 0.0,
             "ge1_pct": 0.0,
             "win10_pct": 0.0,
+            "win10_count": 0,
             "cycles_le10_pct": 0.0,
             "max_dry_streak": 0,
             "avg_gap": 0.0,
             "current_dry_streak": 0,
+            "is_fresh_day": False,
             "quality_score": 0.0,
         }
 
@@ -373,34 +500,62 @@ def _compute_metrics(hits_arr: np.ndarray, k_pick: int, max_wait: int = 10) -> d
     triple_pct = (triple_count / n * 100.0) if k_pick >= 3 else 0.0
     ge1_pct = float((hits_arr >= 1).mean() * 100.0)
 
-    # Skuteczność w przesuwnym oknie 10 losowań: % okien długości 10 z min. 1 dubletem
-    if n >= max_wait:
-        cs = np.concatenate(([0], np.cumsum(is_doublet.astype(np.int32))))
-        win_sums = cs[max_wait:] - cs[:-max_wait]
-        win10_pct = float((win_sums >= 1).mean() * 100.0)
+    # Podział na ciągłe segmenty sesji dziennych
+    change_pts = np.flatnonzero(np.diff(session_ids_arr) != 0) + 1
+    boundaries = np.concatenate(([0], change_pts, [n]))
+
+    total_win10 = 0
+    hit_win10 = 0
+    all_waits = []
+    all_dry_streaks = []
+
+    for b_idx in range(len(boundaries) - 1):
+        s_start, s_end = int(boundaries[b_idx]), int(boundaries[b_idx + 1])
+        seg_dbl = is_doublet[s_start:s_end]
+        seg_len = len(seg_dbl)
+
+        # Przesuwne okna 10-losowaniowe tylko w obrębie jednego dnia
+        if seg_len >= max_wait:
+            cs = np.concatenate(([0], np.cumsum(seg_dbl.astype(np.int32))))
+            w_sums = cs[max_wait:] - cs[:-max_wait]
+            total_win10 += len(w_sums)
+            hit_win10 += int((w_sums >= 1).sum())
+
+        hit_indices = np.flatnonzero(seg_dbl)
+        if len(hit_indices) == 0:
+            all_dry_streaks.append(seg_len)
+        else:
+            first_wait = int(hit_indices[0] + 1)
+            between = [int(d) for d in np.diff(hit_indices)] if len(hit_indices) > 1 else []
+            all_waits.extend([first_wait] + between)
+
+            tail_dry = int(seg_len - 1 - hit_indices[-1])
+            all_dry_streaks.extend([int(hit_indices[0])] + [d - 1 for d in between] + [tail_dry])
+
+    if total_win10 > 0:
+        win10_pct = hit_win10 / total_win10 * 100.0
     else:
         win10_pct = 100.0 if doublet_count > 0 else 0.0
 
-    # Odstępy między kolejnymi dubletami i najdłuższa seria bez dubletu
-    hit_indices = np.flatnonzero(is_doublet)
-    if len(hit_indices) == 0:
-        max_dry = n
-        current_dry = n
-        avg_gap = float(n)
-        cycles_le10_pct = 0.0
-    else:
-        # Odstępy (liczba losowań do kolejnego dubletu)
-        first_wait = int(hit_indices[0] + 1)
-        between_waits = np.diff(hit_indices).tolist() if len(hit_indices) > 1 else []
-        all_waits = [first_wait] + between_waits
+    if all_waits:
         cycles_le10_pct = sum(1 for w in all_waits if w <= max_wait) / len(all_waits) * 100.0
         avg_gap = float(np.mean(all_waits))
+    else:
+        cycles_le10_pct = 0.0
+        avg_gap = float(max(all_dry_streaks)) if all_dry_streaks else float(n)
 
-        current_dry = int(n - 1 - hit_indices[-1])
-        dry_streaks = [int(hit_indices[0])] + [int(g - 1) for g in between_waits] + [current_dry]
-        max_dry = int(max(dry_streaks))
+    max_dry = int(max(all_dry_streaks)) if all_dry_streaks else 0
 
-    # Złożony Indeks Jakości (preferuje wyższy % dubletów, niezawodność w 10 losowaniach i krótsze serie pudła)
+    # Bieżąca przerwa liczona tylko dla AKTUALNEGO dnia
+    is_fresh_day = (latest_session_id is not None) and (int(session_ids_arr[-1]) != int(latest_session_id))
+    if is_fresh_day:
+        current_dry = 0
+    else:
+        last_start = int(boundaries[-2])
+        last_seg = is_doublet[last_start:n]
+        last_hits = np.flatnonzero(last_seg)
+        current_dry = int(len(last_seg) - 1 - last_hits[-1]) if len(last_hits) > 0 else len(last_seg)
+
     dry_penalty = max(0.0, (max_dry - max_wait) * 0.35)
     quality_score = (
         doublet_pct * 2.2
@@ -418,10 +573,12 @@ def _compute_metrics(hits_arr: np.ndarray, k_pick: int, max_wait: int = 10) -> d
         "triple_pct": triple_pct,
         "ge1_pct": ge1_pct,
         "win10_pct": win10_pct,
+        "win10_count": total_win10,
         "cycles_le10_pct": cycles_le10_pct,
         "max_dry_streak": max_dry,
         "avg_gap": avg_gap,
         "current_dry_streak": current_dry,
+        "is_fresh_day": is_fresh_day,
         "quality_score": quality_score,
     }
 
@@ -436,60 +593,70 @@ def run_full_backtest(
     max_wait: int = 10,
 ):
     """
-    Przeprowadza bezwyciekowy backtest (walk-forward) dla 6 systemów x 6 okien
-    na ostatnich do 1200 losowaniach oraz wyznacza typy na NASTĘPNE losowanie.
+    Przeprowadza bezwyciekowy backtest (walk-forward) na do 1200 ciągłych
+    przejściach dziennych (wykluczając przerwy nocne 23:54–06:34 i luki w draw_id).
     """
     numbers_lists = [list(x) for x in numbers_tuple]
     n_draws = len(numbers_lists)
-    B, P, R_pos, gaps = _prepare_matrices(numbers_lists)
 
-    # Dobieramy dostępne okna tak, by zawsze mieć zapas historii
+    valid_trans, break_reasons, session_ids = analyze_sessions(draw_ids_tuple, draw_times_tuple)
+    B, P, R_pos, gaps = _prepare_matrices(numbers_lists, valid_trans)
+
     available_windows = [w for w in WINDOWS_TO_TEST if w < n_draws - 20]
     if not available_windows:
         available_windows = [max(5, n_draws // 4)]
     max_w = max(available_windows)
 
-    # Zakres ocenianych indeksów t (predykcja z chwili t sprawdzana w t+1)
-    # t przebiega od start_t do n_draws - 2 (oceniane), a t = n_draws - 1 to prognoza LIVE
     min_start = max_w + 1
-    eval_end_t = n_draws - 2  # ostatnie t, dla którego znamy wynik t+1
-    if eval_end_t < min_start:
+    if n_draws - 2 < min_start:
         min_start = max(1, available_windows[0] + 1)
 
-    eval_start_t = max(min_start, eval_end_t - target_eval_draws + 1)
-    eval_ts = np.arange(eval_start_t, eval_end_t + 1)
+    # Wybieramy tylko ciągłe dzienne przejścia t -> t+1
+    candidate_ts = np.arange(min_start, n_draws - 1, dtype=np.int32)
+    valid_candidate_ts = candidate_ts[valid_trans[candidate_ts]]
+
+    if len(valid_candidate_ts) > target_eval_draws:
+        eval_ts = valid_candidate_ts[-target_eval_draws:]
+    else:
+        eval_ts = valid_candidate_ts
+
     n_eval = len(eval_ts)
 
-    # Prekalkulacje skumulowane (O(1) dla każdego okna!)
+    # Zliczamy wykluczone przerwy nocne i luki w badanym zakresie
+    if n_eval > 0:
+        span_start = int(eval_ts[0])
+        span_end = int(eval_ts[-1])
+        span_reasons = break_reasons[span_start : span_end + 1]
+        excluded_nights = sum(1 for r in span_reasons if r == "night")
+        excluded_gaps = sum(1 for r in span_reasons if r == "gap")
+    else:
+        excluded_nights, excluded_gaps = 0, 0
+
+    eval_session_ids = session_ids[eval_ts + 1]
+    latest_session_id = int(session_ids[-1])
+
     cs_B = np.vstack([np.zeros((1, 70), dtype=np.int32), np.cumsum(B, axis=0)])
     cs_R = np.vstack([np.zeros((1, 20), dtype=np.int32), np.cumsum(R_pos, axis=0)])
 
-    # Indeksy do oceny + ostatni indeks (LIVE)
     all_pred_ts = np.append(eval_ts, n_draws - 1)
     n_all_pred = len(all_pred_ts)
 
-    # Przechowywanie wyników
-    summary_rows = []
-    details_store = {}  # (strategy, window) -> dict(hits, preds_eval, next_pick, metrics)
-
-    # Macierz iloczynu skalarnego B @ B.T potrzebna do Łańcucha Markowa (szybkie BLAS)
-    # Dla 1350 losowań to tylko 1350 x 1350 float32 (~7 MB, liczy się w ~10 ms)
     B_f32 = B.astype(np.float32)
-    overlap_mat = B_f32 @ B_f32.T  # overlap_mat[t, s] = ile wspólnych kul miały losowania t i s
+    overlap_mat = B_f32 @ B_f32.T
+    valid_trans_f32 = valid_trans.astype(np.float32)
+
+    summary_rows = []
+    details_store = {}
 
     for W in available_windows:
-        # 1. EWMA dla okna W (liczone raz dla całego szeregu)
         alpha = 2.0 / (W + 1.0)
         ewma_all = np.zeros((n_draws, 70), dtype=np.float64)
         ewma_all[0] = B[0]
         for t in range(1, n_draws):
             ewma_all[t] = alpha * B[t] + (1.0 - alpha) * ewma_all[t - 1]
 
-        # Alokacja predykcji dla 6 systemów: shape (n_all_pred, k_pick), wartości 0..69
         preds = {name: np.zeros((n_all_pred, k_pick), dtype=np.int32) for name in STRATEGY_DESCRIPTIONS}
 
-        # Macierz ko-występowania (aktualizowana przesuwnie w O(1) na krok!)
-        # Inicjalizacja na [all_pred_ts[0] - W + 1 .. all_pred_ts[0]]
         t0 = int(all_pred_ts[0])
         init_win = B[t0 - W + 1 : t0 + 1]
         cooc = (init_win.T @ init_win).astype(np.int32)
@@ -497,7 +664,6 @@ def run_full_backtest(
 
         for idx_p, t in enumerate(all_pred_ts):
             t = int(t)
-            # Aktualizacja okna ko-występowania
             if t > prev_t:
                 for step_t in range(prev_t + 1, t + 1):
                     v_add = B[step_t]
@@ -505,18 +671,17 @@ def run_full_backtest(
                     cooc += np.outer(v_add, v_add) - np.outer(v_rem, v_rem)
                 prev_t = t
 
-            # --- S1: Pozycje T+1 (używa tylko znanych przejść [t-(W-1) .. t-1]) ---
+            # S1: Pozycje T+1 (bez przejść nocnych, bo R_pos wyzerowane na przerwach)
             r_start = max(0, t - (W - 1))
-            pos_hits = cs_R[t] - cs_R[r_start]  # suma powtórzeń na każdej z 20 pozycji
+            pos_hits = cs_R[t] - cs_R[r_start]
             top_pos = np.argsort(-pos_hits, kind="mergesort")[:k_pick]
-            s1_balls = np.sort(P[t, top_pos])
-            preds["Pozycje T+1"][idx_p] = s1_balls
+            preds["Pozycje T+1"][idx_p] = np.sort(P[t, top_pos])
 
-            # --- S2: Gorące (EWMA) ---
+            # S2: Gorące (EWMA)
             ewma_scores = ewma_all[t]
             preds["Gorące (EWMA)"][idx_p] = _top_k_indices(ewma_scores, k_pick)
 
-            # --- S3: Opóźnione (Cold Gap + deficyt w oknie W) ---
+            # S3: Opóźnione (Cold Gap)
             win_freq = (cs_B[t + 1] - cs_B[t + 1 - W]).astype(np.float64)
             expected_f = W * (20.0 / 70.0)
             deficit = np.maximum(0.0, expected_f - win_freq)
@@ -525,19 +690,16 @@ def run_full_backtest(
             cold_scores = gap_norm * 0.65 + def_norm * 0.35
             preds["Opóźnione (Cold Gap)"][idx_p] = _top_k_indices(cold_scores, k_pick)
 
-            # --- S4: Łańcuch Markowa (przejścia s -> s+1 dla s w [t-W .. t-1]) ---
+            # S4: Łańcuch Markowa (wyłącznie dzienne przejścia s -> s+1)
             m_start = max(0, t - W)
-            # Wagi z nakładania się losowania s z bieżącym losowaniem t
-            w_overlap = overlap_mat[t, m_start:t]  # shape (len,)
-            # Wynik kandydata y = suma w_overlap[s] * B[s+1, y]
+            w_overlap = overlap_mat[t, m_start:t] * valid_trans_f32[m_start:t]
             markov_scores = w_overlap @ B_f32[m_start + 1 : t + 1]
             preds["Łańcuch Markowa"][idx_p] = _top_k_indices(markov_scores, k_pick)
 
-            # --- S5: Pakiety Par (Ko-występowanie) ---
+            # S5: Pakiety Par (Ko-występowanie)
             preds["Pakiety Par (Ko-wyst.)"][idx_p] = _select_cooccurrence_k(cooc, win_freq, k_pick)
 
-            # --- S6: Hybryda (Zespół — głosowanie ważone znormalizowanych rankingów) ---
-            # Pozycje T+1 mapowane na 70 liczb
+            # S6: Hybryda (Zespół)
             pos_70 = np.zeros(70, dtype=np.float64)
             pos_70[P[t]] = pos_hits.astype(np.float64)
             pos_70 /= (pos_70.max() + 1e-6)
@@ -553,18 +715,23 @@ def run_full_backtest(
             ensemble_scores = 0.30 * pos_70 + 0.25 * ewma_n + 0.25 * markov_n + 0.20 * cooc_n
             preds["Hybryda (Zespół)"][idx_p] = _top_k_indices(ensemble_scores, k_pick)
 
-        # Wektoryzowana ocena trafień dla wszystkich 6 systemów na oknie W
-        target_B = B[eval_ts + 1]  # rzeczywiste wyniki w losowaniu T+1
+        target_B = B[eval_ts + 1]
         row_idx_eval = np.repeat(np.arange(n_eval), k_pick)
 
         for strat_name in STRATEGY_DESCRIPTIONS:
-            pred_eval = preds[strat_name][:-1]  # shape (n_eval, k_pick)
-            next_pick = (preds[strat_name][-1] + 1).tolist()  # liczby 1..70 na kolejne losowanie
+            pred_eval = preds[strat_name][:-1]
+            next_pick = (preds[strat_name][-1] + 1).tolist()
 
             hit_flags = target_B[row_idx_eval, pred_eval.ravel()].reshape(n_eval, k_pick)
             hits_per_draw = hit_flags.sum(axis=1)
 
-            metrics = _compute_metrics(hits_per_draw, k_pick=k_pick, max_wait=max_wait)
+            metrics = _compute_metrics(
+                hits_arr=hits_per_draw,
+                session_ids_arr=eval_session_ids,
+                k_pick=k_pick,
+                max_wait=max_wait,
+                latest_session_id=latest_session_id,
+            )
             summary_rows.append(
                 {
                     "System": strat_name,
@@ -584,7 +751,7 @@ def run_full_backtest(
             )
             details_store[(strat_name, W)] = {
                 "hits": hits_per_draw,
-                "preds_eval": pred_eval + 1,  # 1..70
+                "preds_eval": pred_eval + 1,
                 "next_pick": next_pick,
                 "metrics": metrics,
             }
@@ -595,19 +762,33 @@ def run_full_backtest(
         .reset_index(drop=True)
     )
 
-    # Meta-dane ocenianych losowań docelowych (T+1)
+    # Powód przerwy między kolejnymi ocenionymi losowaniami (dla separatorów na Mapie 100)
     eval_target_indices = eval_ts + 1
+    eval_break_before = [""] * n_eval
+    for i in range(1, n_eval):
+        if eval_session_ids[i] != eval_session_ids[i - 1]:
+            prev_raw = int(eval_target_indices[i - 1])
+            curr_raw = int(eval_target_indices[i])
+            between_reasons = break_reasons[prev_raw:curr_raw]
+            eval_break_before[i] = "night" if "night" in between_reasons else "gap"
+
     eval_meta = {
         "target_ids": [draw_ids_tuple[i] for i in eval_target_indices],
         "target_times": [draw_times_tuple[i] for i in eval_target_indices],
         "target_sets": [set(numbers_lists[i]) for i in eval_target_indices],
+        "session_ids": eval_session_ids,
+        "break_before": eval_break_before,
+        "excluded_nights": excluded_nights,
+        "excluded_gaps": excluded_gaps,
+        "latest_session_id": latest_session_id,
+        "valid_trans_all": valid_trans,
     }
 
     return df_summary, details_store, eval_meta, n_eval
 
 
 # =====================================================================
-# 4. INTERFEJS APLIKACJI (MOBILE-FRIENDLY)
+# 5. INTERFEJS APLIKACJI (MOBILE-FRIENDLY)
 # =====================================================================
 col_head_l, col_head_r = st.columns([3.2, 1.2])
 with col_head_l:
@@ -617,26 +798,24 @@ with col_head_r:
         st.cache_data.clear()
         st.rerun()
 
-with st.spinner("Pobieram historię do 1350 losowań z wynikikeno.pl..."):
-    df, status_msg = fetch_keno_full_history(target_draws=1350)
+with st.spinner("Pobieram historię do 1400 losowań z wynikikeno.pl..."):
+    df, status_msg = fetch_keno_full_history(target_draws=1400)
 
 if df.empty or len(df) < 30:
     st.error(status_msg)
     st.stop()
 
 last_draw = df.iloc[-1]
-st.caption(f"{status_msg} • Ostatnie: **#{last_draw['draw_id']}** ({last_draw['draw_time']})")
 
-# Kompaktowy pasek ustawień na górze (wygodny kciukiem na telefonie)
 with st.container():
     c_set1, c_set2 = st.columns([1.3, 1.0])
     with c_set1:
         k_pick = st.radio(
             "Ile liczb typuje algorytm?",
             options=[2, 3, 4],
-            index=1,  # domyślnie 3 liczby (cel: dublet w <=10 los. lub trójka)
+            index=1,
             horizontal=True,
-            format_func=lambda x: f"{x} liczby" if x in (2, 3, 4) else f"{x} liczb",
+            format_func=lambda x: f"{x} liczby",
         )
     with c_set2:
         eval_depth = st.selectbox(
@@ -646,12 +825,11 @@ with st.container():
             format_func=lambda x: f"Ostatnie {x} losowań",
         )
 
-# Uruchamiamy silnik samosprawdzania
 numbers_tuple = tuple(tuple(x) for x in df["numbers_list"].tolist())
 draw_ids_tuple = tuple(df["draw_id"].tolist())
 draw_times_tuple = tuple(df["draw_time"].tolist())
 
-with st.spinner("Algorytm testuje 6 systemów i dobiera najlepszy zakres na 1200 losowaniach..."):
+with st.spinner("Autotest 6 systemów w izolowanych sesjach dziennych..."):
     df_rank, details_store, eval_meta, actual_eval_n = run_full_backtest(
         numbers_tuple=numbers_tuple,
         draw_ids_tuple=draw_ids_tuple,
@@ -661,14 +839,17 @@ with st.spinner("Algorytm testuje 6 systemów i dobiera najlepszy zakres na 1200
         max_wait=10,
     )
 
+st.caption(
+    f"{status_msg} • Ostatnie: **#{last_draw['draw_id']}** ({last_draw['draw_time']}) • "
+    f"Wykluczono: **{eval_meta['excluded_nights']}** przerw nocnych, **{eval_meta['excluded_gaps']}** luk"
+)
+
 baseline = theoretical_keno_baseline(k_pick=k_pick, max_wait=10)
 
-# Domyślnie wybieramy zwycięzcę rankingu (Nr 1)
 best_row = df_rank.iloc[0]
 best_sys = str(best_row["System"])
 best_win = int(best_row["Zakres (W)"])
 
-# Pozwalamy użytkownikowi zostać przy Auto (#1) albo podejrzeć dowolną inną strategię
 mode_options = ["🤖 Auto (Najlepszy z testu)"] + [
     f"{r['System']} • okno {int(r['Zakres (W)'])} ({r['Trafność dubletu %']}%)"
     for _, r in df_rank.iterrows()
@@ -686,29 +867,49 @@ active_data = details_store[(active_sys, active_win)]
 active_metrics = active_data["metrics"]
 next_pick = active_data["next_pick"]
 
-# Zakładki mobilne
 tab_live, tab_map100, tab_rank, tab_classic = st.tabs(
     ["🎯 Typ LIVE", "🗺️ Mapa 100", "🤖 Ranking 1200", "📋 Tabela T+1"]
 )
 
 # =====================================================================
-# ZAKŁADKA 1: TYP NA NASTĘPNE LOSOWANIE (GŁÓWNY EKRAN TELEFONU)
+# ZAKŁADKA 1: TYP NA NASTĘPNE LOSOWANIE
 # =====================================================================
 with tab_live:
     balls_html = "".join(f"<div class='keno-ball'>{n:02d}</div>" for n in next_pick)
     streak_now = active_metrics["current_dry_streak"]
-    streak_badge_cls = "badge-green" if streak_now <= 5 else ("badge-amber" if streak_now <= 9 else "badge-red")
-    streak_label = (
-        f"Przerwa od dubletu: {streak_now} los."
-        if streak_now > 0
-        else "Ostatnie losowanie: TRAFIONY DUBLET!"
+    last_min = _parse_hhmm(str(last_draw["draw_time"]))
+    is_end_of_day = (last_min is not None) and (last_min >= 23 * 60 + 50)
+
+    if active_metrics["is_fresh_day"]:
+        streak_badge_cls = "badge-blue"
+        streak_label = "☀️ Nowa sesja dzienna"
+    elif streak_now == 0:
+        streak_badge_cls = "badge-green"
+        streak_label = "Ostatnie losowanie: TRAFIONY DUBLET!"
+    elif streak_now <= 5:
+        streak_badge_cls = "badge-green"
+        streak_label = f"Przerwa dziś: {streak_now} los."
+    elif streak_now <= 9:
+        streak_badge_cls = "badge-amber"
+        streak_label = f"Przerwa dziś: {streak_now} los."
+    else:
+        streak_badge_cls = "badge-red"
+        streak_label = f"Przerwa dziś: {streak_now} los."
+
+    night_note_html = (
+        "<div style='margin-top:8px; padding:6px 10px; border-radius:8px; background:#312e81; "
+        "color:#e0e7ff; font-size:12px; text-align:center;'>"
+        "🌙 Zakończono losowania na dziś (23:54). Kolejne losowanie o 06:34 — "
+        "przejście nocne nie jest wliczane do statystyk T+1.</div>"
+        if is_end_of_day
+        else ""
     )
 
     st.markdown(
         f"""
         <div class="keno-card">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                <span style="color:#9fb0cc; font-size:13px; font-weight:600;">
+                <span style="color:#cbd5e1; font-size:13px; font-weight:700;">
                     TYP NA KOLEJNE LOSOWANIE (po #{last_draw['draw_id']})
                 </span>
                 <span class="badge-pill {streak_badge_cls}">{streak_label}</span>
@@ -716,27 +917,27 @@ with tab_live:
             <div class="keno-balls-wrap">{balls_html}</div>
             <div style="text-align:center; margin-top:8px;">
                 <span class="badge-pill badge-blue">System: {active_sys}</span>
-                <span class="badge-pill badge-green">Najlepszy zakres: {active_win} losowań</span>
+                <span class="badge-pill badge-green">Najlepszy zakres: {active_win} los.</span>
             </div>
-            <div style="color:#95a2b8; font-size:12px; text-align:center; margin-top:6px;">
+            <div style="color:#cbd5e1; font-size:12px; text-align:center; margin-top:6px;">
                 {STRATEGY_DESCRIPTIONS[active_sys]}
             </div>
+            {night_note_html}
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Kluczowe statystyki z autotestu (czytelna siatka 2x2 na telefon)
     m1, m2 = st.columns(2)
     diff_dbl = active_metrics["doublet_pct"] - baseline["p_doublet_pct"]
     m1.metric(
         f"Trafność dubletu ({actual_eval_n} los.)",
         f"{active_metrics['doublet_pct']:.1f}%",
-        f"{diff_dbl:+.1f} pp vs losowość ({baseline['p_doublet_pct']:.1f}%)",
+        f"{diff_dbl:+.1f} pp vs baza ({baseline['p_doublet_pct']:.1f}%)",
     )
     diff_w10 = active_metrics["win10_pct"] - baseline["p_doublet_in_10_pct"]
     m2.metric(
-        "Dublet w oknie ≤10 los.",
+        "Dublet w oknie ≤10 (dzienne)",
         f"{active_metrics['win10_pct']:.1f}%",
         f"{diff_w10:+.1f} pp vs baza ({baseline['p_doublet_in_10_pct']:.1f}%)",
     )
@@ -760,52 +961,51 @@ with tab_live:
             f"Teoria: {baseline['p_ge1_pct']:.1f}%",
         )
 
-    # Podgląd ostatniego losowania (czytelne kafelki zamiast szerokiej tabeli)
-    last_set = last_draw["numbers_set"]
-    # Pokaż też, jak poszedł typ na ostatnie zweryfikowane losowanie
-    last_eval_pred = active_data["preds_eval"][-1].tolist()
-    last_eval_hits = int(active_data["hits"][-1])
-    mini_balls = "".join(
-        f"<span class='keno-mini-ball {'hit' if n in last_eval_pred else ''}'>{n:02d}</span>"
-        for n in last_draw["numbers_list"]
-    )
-    st.markdown(
-        f"""
-        <div class="keno-card">
-            <div style="font-size:13px; color:#c8d3e6; font-weight:700;">
-                Ostatnie losowanie #{last_draw['draw_id']} ({last_draw['draw_time']})
-            </div>
-            <div style="font-size:12px; color:#8fa0bd; margin-top:2px;">
-                Typ algorytmu na to losowanie: <b>{', '.join(f'{x:02d}' for x in last_eval_pred)}</b>
-                ➔ Trafiono: <b>{last_eval_hits}/{k_pick}</b>
-            </div>
-            <div class="keno-mini-balls">{mini_balls}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    with st.expander("ℹ️ Ważna informacja o prawdopodobieństwie w Keno"):
+    if actual_eval_n > 0:
+        last_eval_pred = active_data["preds_eval"][-1].tolist()
+        last_eval_hits = int(active_data["hits"][-1])
+        last_eval_id = eval_meta["target_ids"][-1]
+        last_eval_time = eval_meta["target_times"][-1]
+        last_eval_set = eval_meta["target_sets"][-1]
+        mini_balls = "".join(
+            f"<span class='keno-mini-ball {'hit' if n in last_eval_pred else ''}'>{n:02d}</span>"
+            for n in sorted(last_eval_set)
+        )
         st.markdown(
             f"""
-            Losowania Keno (20 liczb z 70) są niezależne, więc żaden algorytm nie zagwarantuje 40–100% trafień w **pojedynczym** losowaniu.
-            Dla wybranego trybu **{k_pick} liczb** matematyczna baza losowa wynosi:
-            - **Dublet (≥2 trafienia) w 1 losowaniu:** `{baseline['p_doublet_pct']:.2f}%`
-            - **Przynajmniej 1 dublet w ciągu 10 losowań:** `{baseline['p_doublet_in_10_pct']:.2f}%`
-            - **Średni teoretyczny odstęp między dubletami:** co `{baseline['expected_gap']:.1f}` losowań
+            <div class="keno-card">
+                <div style="font-size:13px; color:#f1f5f9; font-weight:700;">
+                    Ostatnie rozliczone losowanie #{last_eval_id} ({last_eval_time})
+                </div>
+                <div style="font-size:12px; color:#cbd5e1; margin-top:2px;">
+                    Typ algorytmu: <b>{', '.join(f'{x:02d}' for x in last_eval_pred)}</b>
+                    ➔ Trafiono: <b>{last_eval_hits}/{k_pick}</b>
+                </div>
+                <div class="keno-mini-balls">{mini_balls}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-            Algorytm powyżej sprawdza wszystkie strategie **bez podglądania przyszłości** (walk-forward) na ostatnich `{actual_eval_n}` losowaniach i wybiera konfigurację o najlepszym bilansie skuteczności i długości przerw.
+    with st.expander("ℹ️ Zasady statystyk dziennych i prawdopodobieństwo w Keno"):
+        st.markdown(
+            f"""
+            - **Izolacja sesji dziennych:** Przejścia nocne (`23:54 → 06:34`) oraz ewentualne luki w `draw_id` są wykluczane z oceny trafień `T → T+1` oraz z nauki przejść (`Pozycje T+1`, `Łańcuch Markowa`). Okna 10-losowaniowe i przerwy liczone są wyłącznie w obrębie jednego dnia.
+            - **Matematyczna baza dla {k_pick} liczb** (niezależne losowania 20 z 70):
+              - Dublet (≥2 trafienia) w 1 losowaniu: `{baseline['p_doublet_pct']:.2f}%`
+              - Min. 1 dublet w oknie 10 losowań: `{baseline['p_doublet_in_10_pct']:.2f}%`
+              - Średni teoretyczny odstęp między dubletami: co `{baseline['expected_gap']:.1f}` losowań
             """
         )
 
 
 # =====================================================================
-# ZAKŁADKA 2: MAPA TRAFIEŃ Z OSTATNICH 100 LOSOWAŃ + STATYSTYKI
+# ZAKŁADKA 2: MAPA TRAFIEŃ Z OSTATNICH 100 LOSOWAŃ (WYSOKI KONTRAST + PODZIAŁ NA DNI)
 # =====================================================================
 with tab_map100:
-    st.markdown(f"#### 🗺️ Mapa trafień — ostatnie 100 losowań")
+    st.markdown("#### 🗺️ Mapa trafień — ostatnie 100 losowań")
     st.caption(
-        f"Aktywny model: **{active_sys}** (okno **{active_win}**) • Liczby na kuponie: **{k_pick}**"
+        f"Aktywny model: **{active_sys}** (okno **{active_win}**) • Liczby: **{k_pick}** • Sesje dzienne rozdzielone"
     )
 
     map_n = min(100, len(active_data["hits"]))
@@ -814,65 +1014,111 @@ with tab_map100:
     ids_100 = eval_meta["target_ids"][-map_n:]
     times_100 = eval_meta["target_times"][-map_n:]
     sets_100 = eval_meta["target_sets"][-map_n:]
+    sess_100 = eval_meta["session_ids"][-map_n:]
+    breaks_100 = eval_meta["break_before"][-map_n:]
 
-    metrics_100 = _compute_metrics(hits_100, k_pick=k_pick, max_wait=10)
+    metrics_100 = _compute_metrics(
+        hits_arr=hits_100,
+        session_ids_arr=sess_100,
+        k_pick=k_pick,
+        max_wait=10,
+        latest_session_id=eval_meta["latest_session_id"],
+    )
 
-    # Statystyki 100 losowań (2x2)
     s1, s2 = st.columns(2)
     s1.metric("Dublety w 100 los.", f"{metrics_100['doublet_count']} ({metrics_100['doublet_pct']:.0f}%)")
-    s2.metric("Skuteczność w oknie ≤10", f"{metrics_100['win10_pct']:.1f}%")
+    s2.metric("Okna ≤10 (w obrębie dnia)", f"{metrics_100['win10_pct']:.1f}%")
 
     s3, s4 = st.columns(2)
-    s3.metric("Maks. przerwa (100 los.)", f"{metrics_100['max_dry_streak']} los.")
+    s3.metric("Maks. przerwa dzienna", f"{metrics_100['max_dry_streak']} los.")
     if k_pick >= 3:
         s4.metric("Trójki (3/3) w 100 los.", f"{metrics_100['triple_count']}")
     else:
         s4.metric("Trafienia 1/2 w 100 los.", f"{int((hits_100 == 1).sum())}")
 
-    # Legenda
     st.markdown(
         """
-        <div style="display:flex; flex-wrap:wrap; gap:8px; font-size:12px; margin:6px 0 4px 0;">
-            <span class="badge-pill badge-green">🟩 3+ trafień</span>
-            <span class="badge-pill badge-blue">🟦 2 (Dublet)</span>
-            <span class="badge-pill badge-amber">🟨 1 trafienie</span>
-            <span class="badge-pill" style="background:#1a1f2b; color:#8b95aa; border:1px solid #2e374a;">⬛ 0 (Pudło)</span>
+        <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin:8px 0 4px 0;">
+            <span class="badge-pill badge-green">3+ trafień</span>
+            <span class="badge-pill badge-blue">2 (Dublet)</span>
+            <span class="badge-pill badge-amber">1 trafienie</span>
+            <span class="badge-pill badge-gray">0 (Pudło)</span>
         </div>
-        <div style="font-size:11px; color:#8b95aa;">
-            Kolejność kafelków: od najnowszego (lewy górny róg, <b>#1</b>) do najstarszego (<b>#100</b>). Najedź/stuknij kafelek, aby zobaczyć szczegóły.
+        <div style="font-size:11.5px; text-align:center; opacity:0.8; margin-bottom:6px;">
+            Kafelki od najnowszego (lewy górny róg) do najstarszego. Najedź lub stuknij kafelek, aby zobaczyć liczby.
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Siatka 10x10 (od najnowszego do najstarszego)
-    cells_html = []
-    for rev_i in range(map_n - 1, -1, -1):
-        order_nr = map_n - rev_i  # 1 = najnowsze
-        h = int(hits_100[rev_i])
-        d_id = ids_100[rev_i]
-        d_tm = times_100[rev_i]
-        p_nums = ", ".join(f"{x:02d}" for x in preds_100[rev_i])
-        matched = sorted([int(x) for x in preds_100[rev_i] if int(x) in sets_100[rev_i]])
-        matched_str = ", ".join(f"{x:02d}" for x in matched) if matched else "brak"
+    session_blocks = []
+    if map_n > 0:
+        curr_block = [map_n - 1]
+        for idx in range(map_n - 2, -1, -1):
+            if sess_100[idx] == sess_100[idx + 1]:
+                curr_block.append(idx)
+            else:
+                session_blocks.append((curr_block, breaks_100[idx + 1]))
+                curr_block = [idx]
+        session_blocks.append((curr_block, ""))
 
-        cls = "hm-3" if h >= 3 else (f"hm-{h}")
-        tooltip = f"Los. #{d_id} ({d_tm}) | Typ: [{p_nums}] | Trafione: {h} ({matched_str})"
-        cells_html.append(
-            f"<div class='hitmap-cell {cls}' title='{tooltip}'>"
-            f"<span>{h}</span><span class='hitmap-sub'>-{order_nr}</span></div>"
+    global_order = 1
+    map_html_parts = []
+    for blk_idx, (indices_desc, break_after_block) in enumerate(session_blocks):
+        newest_i = indices_desc[0]
+        oldest_i = indices_desc[-1]
+        blk_hits = hits_100[indices_desc]
+        blk_dbl = int((blk_hits >= 2).sum())
+        blk_len = len(indices_desc)
+        blk_label = "☀️ Bieżąca sesja" if blk_idx == 0 else f"📅 Wcześniejsza sesja (-{blk_idx})"
+
+        map_html_parts.append(
+            f"<div class='session-header'>"
+            f"<span>{blk_label} ({times_100[oldest_i]} – {times_100[newest_i]})</span>"
+            f"<span>{blk_len} los. • Dublety: {blk_dbl}</span>"
+            f"</div>"
         )
 
-    st.markdown(f"<div class='hitmap-grid'>{''.join(cells_html)}</div>", unsafe_allow_html=True)
+        cells_html = []
+        for i in indices_desc:
+            h = int(hits_100[i])
+            d_id = ids_100[i]
+            d_tm = times_100[i]
+            p_nums = ", ".join(f"{x:02d}" for x in preds_100[i])
+            matched = sorted([int(x) for x in preds_100[i] if int(x) in sets_100[i]])
+            matched_str = ", ".join(f"{x:02d}" for x in matched) if matched else "brak"
 
-    # Rozkład przerw między dubletami w ostatnich 100 losowaniach
+            cls = "hm-3" if h >= 3 else f"hm-{h}"
+            tooltip = f"#{d_id} ({d_tm}) | Typ: [{p_nums}] | Trafione: {h} ({matched_str})"
+            cells_html.append(
+                f"<div class='hitmap-cell {cls}' title='{tooltip}'>"
+                f"<span class='hm-val'>{h}</span>"
+                f"<span class='hm-sub hm-time'>{d_tm}</span>"
+                f"<span class='hm-sub hm-idx'>#{global_order}</span>"
+                f"</div>"
+            )
+            global_order += 1
+
+        map_html_parts.append(f"<div class='hitmap-grid'>{''.join(cells_html)}</div>")
+
+        if break_after_block == "night":
+            map_html_parts.append(
+                "<div class='night-divider'>🌙 Przerwa nocna (23:54 ➔ 06:34) — granica dnia</div>"
+            )
+        elif break_after_block == "gap":
+            map_html_parts.append(
+                "<div class='gap-divider'>⚠️ Luka w archiwum losowań — sesje rozdzielone</div>"
+            )
+
+    st.markdown("".join(map_html_parts), unsafe_allow_html=True)
+
     st.markdown("##### 📋 Historia ostatnich 100 losowań (szczegóły)")
     hist_rows = []
     for rev_i in range(map_n - 1, -1, -1):
         h = int(hits_100[rev_i])
         pred_list = [int(x) for x in preds_100[rev_i]]
         matched = [x for x in pred_list if x in sets_100[rev_i]]
-        status_icon = "🟩 3+" if h >= 3 else ("🟦 Dublet" if h == 2 else ("🟨 1" if h == 1 else "⬛ 0"))
+        status_icon = "🟩 3+" if h >= 3 else ("🟦 Dublet" if h == 2 else ("🟨 1" if h == 1 else "⬜ 0"))
         hist_rows.append(
             {
                 "Losowanie": f"#{ids_100[rev_i]}",
@@ -896,11 +1142,11 @@ with tab_map100:
 with tab_rank:
     st.markdown(f"#### 🤖 Autotest: 6 systemów × {len(WINDOWS_TO_TEST)} zakresów ({actual_eval_n} los.)")
     st.caption(
-        f"Baza losowa dla {k_pick} liczb: dublet **{baseline['p_doublet_pct']:.2f}%** | "
-        f"dublet w 10 los.: **{baseline['p_doublet_in_10_pct']:.1f}%**"
+        f"Baza losowa ({k_pick} liczb): dublet **{baseline['p_doublet_pct']:.2f}%** | "
+        f"okno 10 los.: **{baseline['p_doublet_in_10_pct']:.1f}%** • "
+        f"Wykluczono przerwy nocne ({eval_meta['excluded_nights']}) i luki ({eval_meta['excluded_gaps']})"
     )
 
-    # Podsumowanie najlepszego zakresu dla każdego systemu
     st.markdown("##### 🏆 Najlepszy zakres (W) dla każdego systemu")
     best_per_sys = (
         df_rank.sort_values(by="Indeks Jakości", ascending=False)
@@ -922,12 +1168,10 @@ with tab_rank:
         use_container_width=True,
     )
 
-    # Wykres porównawczy skuteczności w oknie 10 losowań
     st.markdown("##### 📊 Porównanie skuteczności w oknie 10 losowań (%)")
     chart_df = best_per_sys.set_index("System")[["Skut. w 10 los. %", "Trafność dubletu %"]]
     st.bar_chart(chart_df, height=260)
 
-    # Pełna tabela 36 kombinacji
     with st.expander("📂 Pełny ranking wszystkich kombinacji (System × Zakres)"):
         st.dataframe(
             df_rank,
@@ -938,26 +1182,30 @@ with tab_rank:
 
 
 # =====================================================================
-# ZAKŁADKA 4: KLASYCZNA TABELA POZYCJI T+1 (WERSJA KOMPAKTOWA)
+# ZAKŁADKA 4: KLASYCZNA TABELA POZYCJI T+1 (BEZ PRZEJŚĆ NOCNYCH)
 # =====================================================================
 with tab_classic:
-    st.markdown("#### 📋 Klasyczna analiza pozycji T+1 (z Twojego pliku)")
+    st.markdown("#### 📋 Klasyczna analiza pozycji T+1 (bez przejść nocnych)")
     classic_win = st.radio(
         "Zakres analizy pozycji:",
         options=[15, 20, 30, 50, 100],
         index=1,
         horizontal=True,
     )
-    df_win = df.tail(min(classic_win, len(df))).copy().reset_index(drop=True)
+    win_len = min(classic_win, len(df))
+    df_win = df.tail(win_len).copy().reset_index(drop=True)
+    valid_win = eval_meta["valid_trans_all"][-(win_len - 1) :] if win_len > 1 else np.array([], dtype=bool)
     sets_list = df_win["numbers_set"].tolist()
-    total_trans = len(df_win) - 1
+    valid_trans_cnt = int(valid_win.sum())
 
     pos_rows = []
     for i in range(1, 21):
         col_name = f"pos_{i}"
         vals = df_win[col_name].tolist()
-        rep_cnt = sum(1 for k in range(total_trans) if vals[k] in sets_list[k + 1])
-        rep_pct = (rep_cnt / total_trans * 100.0) if total_trans > 0 else 0.0
+        rep_cnt = sum(
+            1 for k in range(len(valid_win)) if valid_win[k] and (vals[k] in sets_list[k + 1])
+        )
+        rep_pct = (rep_cnt / valid_trans_cnt * 100.0) if valid_trans_cnt > 0 else 0.0
         pos_rows.append(
             {
                 "Pozycja": f"Poz. {i:02d}",
@@ -972,6 +1220,7 @@ with tab_classic:
         .sort_values(by="Trafienia T+1", ascending=False, kind="mergesort")
         .reset_index(drop=True)
     )
+    st.caption(f"Uwzględniono {valid_trans_cnt} ciągłych przejść dziennych z wybranych {win_len} losowań.")
     st.dataframe(
         df_pos_classic,
         hide_index=True,
@@ -981,11 +1230,20 @@ with tab_classic:
 
     with st.expander("🔍 Podgląd ostatnich 15 losowań (kolorowane powtórzenia)"):
         df_sub = df.tail(15).copy().reset_index(drop=True)
+        valid_sub = eval_meta["valid_trans_all"][-(len(df_sub) - 1) :] if len(df_sub) > 1 else np.array([], dtype=bool)
         rows_html = []
         for idx in range(len(df_sub) - 1, -1, -1):
             r = df_sub.iloc[idx]
-            nxt = df_sub.iloc[idx + 1]["numbers_set"] if idx + 1 < len(df_sub) else set()
-            prv = df_sub.iloc[idx - 1]["numbers_set"] if idx - 1 >= 0 else set()
+            nxt = (
+                df_sub.iloc[idx + 1]["numbers_set"]
+                if (idx + 1 < len(df_sub) and valid_sub[idx])
+                else set()
+            )
+            prv = (
+                df_sub.iloc[idx - 1]["numbers_set"]
+                if (idx - 1 >= 0 and valid_sub[idx - 1])
+                else set()
+            )
             cells = []
             for n in r["numbers_list"]:
                 is_src = n in nxt
@@ -1008,6 +1266,11 @@ with tab_classic:
                 f"<td style='padding:4px 5px; font-size:10px; color:#fff; font-weight:700; white-space:nowrap;'>#{r['draw_id']}</td>"
                 f"{''.join(cells)}</tr>"
             )
+            if idx > 0 and not valid_sub[idx - 1]:
+                rows_html.append(
+                    "<tr><td colspan='21' style='text-align:center; font-size:10px; color:#c7d2fe; "
+                    "background:#1e1b4b; padding:3px;'>🌙 Przerwa nocna / luka</td></tr>"
+                )
         html_tbl = f"""
         <div style='overflow-x:auto; background:#0e1117; border:1px solid #2b3345; border-radius:10px; padding:4px; font-family:sans-serif;'>
             <table style='width:100%; border-collapse:collapse;'>
