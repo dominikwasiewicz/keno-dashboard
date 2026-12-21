@@ -5,23 +5,58 @@ import numpy as np
 import requests
 from bs4 import BeautifulSoup
 import re
+import math
 import datetime
+from math import comb
 
 try:
     from zoneinfo import ZoneInfo
 except ImportError:
     ZoneInfo = None
 
-st.set_page_config(page_title="Panel Keno v3 — Zakresy 2–20 + Diagnostyka >15", layout="wide")
+st.set_page_config(
+    page_title="Panel Keno — Algorytm 2 i 3 Liczb (Zakresy 3–25)",
+    layout="wide",
+)
 
 
 # =====================================================================
-# CZAS I PRZERWA NOCNA (23:54 – 06:30)
+# STAŁE, CZAS I PRZERWA NOCNA (23:54 – 06:34)
 # =====================================================================
+RANGES = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 20, 25]
 NIGHT_START_MIN = 23 * 60 + 54   # 23:54 — ostatnie losowanie dnia
-MORNING_START_MIN = 6 * 60 + 30  # 06:30 — koniec przerwy nocnej
-THEO_P_2OF2 = (20 / 70) * (19 / 69)  # 0.07867495 (~7.87%)
-THEO_P_SINGLE = 20 / 70              # 0.28571429 (~28.57%)
+MORNING_START_MIN = 6 * 60 + 34  # 06:34 — pierwsze losowanie nowego dnia
+
+
+def keno_exact_prob(n_pick, hits):
+    return comb(20, hits) * comb(50, n_pick - hits) / comb(70, n_pick)
+
+
+THEO_SINGLE = 20.0 / 70.0                             # ~28.57%
+THEO_2_2 = keno_exact_prob(2, 2)                      # ~7.87%
+THEO_2_GE1 = keno_exact_prob(2, 1) + THEO_2_2         # ~49.28%
+THEO_3_3 = keno_exact_prob(3, 3)                      # ~2.08%
+THEO_3_2 = keno_exact_prob(3, 2)                      # ~17.35%
+THEO_3_GE2 = THEO_3_2 + THEO_3_3                      # ~19.44%
+THEO_3_GE1 = keno_exact_prob(3, 1) + THEO_3_GE2       # ~64.19%
+
+FALLBACK_NAMES = {
+    "M1_hot20": "M1: Gorące (ost. 20 losowań, 1–70)",
+    "M2_bayes_rep": "M2: Powtarzalność T→T+1 (Bayes z los. T)",
+    "M3_cold": "M3: Najdłużej niewidziane (opóźnione, 1–70)",
+    "M4_cooc": "M4: Korelacja par (współwystępowanie)",
+    "M5_hot_hist": "M5: Najczęstsze w całej historii",
+    "M6_chain": "M6: Ciągłość z T-1 (łańcuch powtórek)",
+}
+FALLBACK_SHORT = {
+    "M1_hot20": "M1 Gorąca20",
+    "M2_bayes_rep": "M2 Powt.T→T+1",
+    "M3_cold": "M3 Opóźniona",
+    "M4_cooc": "M4 Para/Kor.",
+    "M5_hot_hist": "M5 GorącaHist",
+    "M6_chain": "M6 Łańcuch",
+}
+FALLBACK_KEYS = list(FALLBACK_NAMES.keys())
 
 
 def get_poland_now():
@@ -46,19 +81,21 @@ def parse_time_to_minutes(t_str):
 
 
 def is_night_break_active(last_draw_time_str):
+    """Sprawdza, czy trwa przerwa nocna (po 23:54 do 06:34)."""
     now_pl = get_poland_now()
     now_min = now_pl.hour * 60 + now_pl.minute
     last_min = parse_time_to_minutes(last_draw_time_str)
 
     clock_in_break = (now_min >= NIGHT_START_MIN) or (now_min < MORNING_START_MIN)
     last_was_closing = (last_min is not None and last_min >= NIGHT_START_MIN)
-    return clock_in_break or last_was_closing, now_pl.strftime("%H:%M")
+    return (clock_in_break or last_was_closing), now_pl.strftime("%H:%M")
 
 
 def compute_valid_transitions(df_in):
     """
     Oznacza ważne, ciągłe przejścia t -> t+1.
-    Wyklucza przerwę nocną po 23:54 aż do 06:30 oraz przeskoki numeracji / luki > 15 min.
+    Wyklucza przerwę nocną 23:54 -> 06:34, przeskoki dni,
+    luki czasowe > 15 min oraz brak ciągłości draw_id.
     """
     n = len(df_in)
     valid = np.zeros(max(0, n - 1), dtype=bool)
@@ -85,10 +122,10 @@ def compute_valid_transitions(df_in):
 
 
 # =====================================================================
-# POBIERANIE HISTORII (1500+ LOSOWAŃ)
+# POBIERANIE DANYCH Z WYNIKIKENO.PL (ZAPAS POD 1500+ CIĄGŁYCH LOSOWAŃ)
 # =====================================================================
 @st.cache_data(ttl=60)
-def fetch_keno_full_history(target_draws=1650):
+def fetch_keno_history(target_draws=1750):
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -103,7 +140,7 @@ def fetch_keno_full_history(target_draws=1650):
 
     urls = ["https://wynikikeno.pl/"]
     now = get_poland_now()
-    for days_back in range(0, 9):
+    for days_back in range(0, 10):
         target_date = now - datetime.timedelta(days=days_back)
         formatted_date = target_date.strftime("%d-%m-%Y")
         urls.append(f"https://wynikikeno.pl/losowanie/{formatted_date}")
@@ -168,7 +205,6 @@ def fetch_keno_full_history(target_draws=1650):
                     for i in range(20):
                         rec[f"pos_{i+1}"] = keno_sorted[i]
                     records.append(rec)
-
         except Exception:
             continue
 
@@ -176,243 +212,277 @@ def fetch_keno_full_history(target_draws=1650):
         df_out = pd.DataFrame(records)
         df_out["nr_int"] = pd.to_numeric(df_out["draw_id"], errors="coerce")
         df_out = df_out.sort_values(by="nr_int").drop(columns=["nr_int"]).reset_index(drop=True)
-        return df_out, f"🟢 Załadowano {len(df_out)} autentycznych losowań Keno"
+        return df_out, f"🟢 Załadowano {len(df_out)} losowań z wynikikeno.pl"
 
-    return pd.DataFrame(), "Nie udało się pobrać danych archiwalnych."
+    return pd.DataFrame(), "Nie udało się pobrać danych archiwalnych z wynikikeno.pl."
 
 
 # =====================================================================
-# ODSTĘPY, SERIE SUSZY (>15) I DIAGNOSTYKA STATYSTYCZNA
+# FUNKCJE STATYSTYCZNE (ODSTĘPY, PROGI, SCORING)
 # =====================================================================
 def compute_gap_stats(hit_bools):
     n = len(hit_bools)
     if n == 0:
-        return {"current_gap": 0, "avg_gap": 0.0, "median_gap": 0.0, "max_gap": 0, "current_streak": 0, "all_gaps": []}
-
-    hit_indices = np.where(hit_bools)[0]
-    if len(hit_indices) == 0:
-        return {"current_gap": n, "avg_gap": float(n), "median_gap": float(n), "max_gap": n, "current_streak": 0, "all_gaps": [n]}
-
-    current_gap = int((n - 1) - hit_indices[-1])
-    inter_gaps = (np.diff(hit_indices) - 1) if len(hit_indices) >= 2 else np.array([], dtype=int)
-    all_dry = [int(hit_indices[0])] + [int(x) for x in inter_gaps] + [current_gap]
-
-    max_gap = int(max(all_dry)) if all_dry else 0
-    avg_gap = float(np.mean(inter_gaps)) if len(inter_gaps) > 0 else float(current_gap)
-    median_gap = float(np.median(inter_gaps)) if len(inter_gaps) > 0 else float(current_gap)
-
+        return {"curr": 0, "avg": 0.0, "med": 0.0, "max": 0, "streak": 0, "gt15": 0}
+    hit_idx = np.where(hit_bools)[0]
+    if len(hit_idx) == 0:
+        return {"curr": n, "avg": float(n), "med": float(n), "max": n, "streak": 0, "gt15": 1 if n > 15 else 0}
+    curr = int((n - 1) - hit_idx[-1])
+    inter = (np.diff(hit_idx) - 1) if len(hit_idx) >= 2 else np.array([], dtype=int)
+    all_dry = [int(hit_idx[0])] + [int(x) for x in inter] + [curr]
+    avg = float(np.mean(inter)) if len(inter) > 0 else float(curr)
+    med = float(np.median(inter)) if len(inter) > 0 else float(curr)
     streak = 0
     for val in reversed(hit_bools):
         if val:
             streak += 1
         else:
             break
-
+    gt15 = sum(1 for g in all_dry if g > 15)
     return {
-        "current_gap": current_gap,
-        "avg_gap": round(avg_gap, 2),
-        "median_gap": round(median_gap, 1),
-        "max_gap": max_gap,
-        "current_streak": streak,
-        "all_gaps": [int(x) for x in inter_gaps],
+        "curr": curr,
+        "avg": round(avg, 2),
+        "med": round(med, 1),
+        "max": int(max(all_dry)) if all_dry else 0,
+        "streak": streak,
+        "gt15": gt15,
     }
 
 
-def summarize_hits_array(hits_arr):
+def repeat_threshold_for_window(W, strictness="standard"):
+    """Minimalna liczba powtórzeń T->T+1 na pozycji, aby uznać ją za układ powtórzeń."""
+    ws = max(1, W - 1)
+    if strictness == "lenient":
+        return 1
+    mean = ws * THEO_SINGLE
+    std = math.sqrt(ws * THEO_SINGLE * (1.0 - THEO_SINGLE))
+    return min(ws, max(2, math.ceil(mean + 0.9 * std)))
+
+
+def calc_score_2(hits_arr, objective="balanced"):
+    n = len(hits_arr)
+    if n == 0:
+        return 0.0
+    p2 = float((hits_arr == 2).mean())
+    p_ge1 = float((hits_arr >= 1).mean())
+    p_s = float(hits_arr.sum() / (2.0 * n))
+    if objective == "full":
+        return (p2 / THEO_2_2) * 100.0
+    if objective == "frequent":
+        return (0.75 * (p_ge1 / THEO_2_GE1) + 0.25 * (p2 / THEO_2_2)) * 100.0
+    return (0.45 * (p_ge1 / THEO_2_GE1) + 0.35 * (p2 / THEO_2_2) + 0.20 * (p_s / THEO_SINGLE)) * 100.0
+
+
+def calc_score_3(hits_arr, objective="balanced"):
+    n = len(hits_arr)
+    if n == 0:
+        return 0.0
+    p3 = float((hits_arr == 3).mean())
+    p_ge2 = float((hits_arr >= 2).mean())
+    p_ge1 = float((hits_arr >= 1).mean())
+    if objective == "full":
+        return (0.65 * (p3 / THEO_3_3) + 0.35 * (p_ge2 / THEO_3_GE2)) * 100.0
+    if objective == "frequent":
+        return (0.50 * (p_ge1 / THEO_3_GE1) + 0.40 * (p_ge2 / THEO_3_GE2) + 0.10 * (p3 / THEO_3_3)) * 100.0
+    return (0.40 * (p_ge2 / THEO_3_GE2) + 0.35 * (p_ge1 / THEO_3_GE1) + 0.25 * (p3 / THEO_3_3)) * 100.0
+
+
+def summarize_2(hits_arr, objective="balanced"):
     n = len(hits_arr)
     if n == 0:
         return {}
-    hit_2 = (hits_arr == 2)
-    hit_ge1 = (hits_arr >= 1)
-    pct_2 = float(hit_2.mean() * 100.0)
-    pct_ge1 = float(hit_ge1.mean() * 100.0)
-    pct_single = float(hits_arr.sum() / (2.0 * n) * 100.0)
-    score = (0.60 * (pct_2 / (THEO_P_2OF2 * 100.0)) + 0.40 * (pct_single / (THEO_P_SINGLE * 100.0))) * 100.0
-    g2 = compute_gap_stats(hit_2)
-    g1 = compute_gap_stats(hit_ge1)
+    h2 = (hits_arr == 2)
+    h1 = (hits_arr == 1)
+    hge1 = (hits_arr >= 1)
+    h0 = (hits_arr == 0)
+    g2 = compute_gap_stats(h2)
+    g1 = compute_gap_stats(hge1)
     return {
         "N": n,
-        "Traf_2z2": int(hit_2.sum()),
-        "Pct_2z2": round(pct_2, 2),
-        "Traf_min1z2": int(hit_ge1.sum()),
-        "Pct_min1z2": round(pct_ge1, 2),
-        "Skut_liczb_pct": round(pct_single, 2),
-        "Score": round(score, 2),
-        "Akt_odstep_2z2": g2["current_gap"],
-        "Sr_odstep_2z2": g2["avg_gap"],
-        "Med_odstep_2z2": g2["median_gap"],
-        "Max_odstep_2z2": g2["max_gap"],
-        "Akt_odstep_1z2": g1["current_gap"],
-        "Sr_odstep_1z2": g1["avg_gap"],
-        "Max_odstep_1z2": g1["max_gap"],
-        "Seria_min1z2": g1["current_streak"],
+        "Score": round(calc_score_2(hits_arr, objective), 2),
+        "Traf_2z2": int(h2.sum()),
+        "Pct_2z2": round(float(h2.mean() * 100.0), 2),
+        "Traf_1z2": int(h1.sum()),
+        "Pct_1z2": round(float(h1.mean() * 100.0), 2),
+        "Traf_min1z2": int(hge1.sum()),
+        "Pct_min1z2": round(float(hge1.mean() * 100.0), 2),
+        "Pudla_0z2": int(h0.sum()),
+        "Pct_liczb": round(float(hits_arr.sum() / (2.0 * n) * 100.0), 2),
+        "Akt_odst_2z2": g2["curr"],
+        "Sr_odst_2z2": g2["avg"],
+        "Med_odst_2z2": g2["med"],
+        "Max_odst_2z2": g2["max"],
+        "Susze_gt15": g2["gt15"],
+        "Akt_odst_1z2": g1["curr"],
+        "Sr_odst_1z2": g1["avg"],
+        "Max_odst_1z2": g1["max"],
+        "Seria_1z2": g1["streak"],
     }
 
 
-def annotate_wf_log_with_droughts(log_chronological, threshold=15):
-    """
-    Wzbogaca chronologiczną listę losowań Walk-Forward o licznik kolejnych losowań
-    bez 2/2 oraz granice całych stref suszy powyżej `threshold` (domyślnie >15).
-    """
-    n = len(log_chronological)
-    enriched = []
-    miss_c = 0
-    for row in log_chronological:
-        r = dict(row)
-        if r["raw_hits"] == 2:
-            miss_c = 0
-        else:
-            miss_c += 1
-        r["miss_counter"] = miss_c
-        enriched.append(r)
-
-    i = 0
-    spell_id = 0
-    while i < n:
-        if enriched[i]["raw_hits"] == 2:
-            enriched[i].update({
-                "spell_len": 0, "in_drought": False, "over_threshold": False,
-                "spell_id": -1, "spell_start_id": "", "spell_end_id": "",
-                "spell_start_time": "", "spell_end_time": "",
-            })
-            i += 1
-            continue
-
-        j = i
-        while j < n and enriched[j]["raw_hits"] != 2:
-            j += 1
-        s_len = j - i
-        is_drought = s_len > threshold
-        s_id = spell_id if is_drought else -1
-        if is_drought:
-            spell_id += 1
-
-        for k in range(i, j):
-            enriched[k].update({
-                "spell_len": s_len,
-                "in_drought": is_drought,
-                "over_threshold": (enriched[k]["miss_counter"] > threshold),
-                "spell_id": s_id,
-                "spell_start_id": enriched[i]["Nr źródłowy"],
-                "spell_end_id": enriched[j - 1]["Nr źródłowy"],
-                "spell_start_time": enriched[i]["Czas"],
-                "spell_end_time": enriched[j - 1]["Czas"],
-            })
-        i = j
-
-    return enriched
-
-
-def diagnose_droughts(enriched_all, threshold=15):
-    """
-    Sprawdza 4 hipotezy przyczyn przerw >15 bez trafień 2/2:
-    1. Porównanie z czystą losowością (rozkład geometryczny).
-    2. Średnia liczba powtórek T->T+1 w całym Keno podczas suszy vs poza suszą.
-    3. Autokorelacja lag-1 kolejnych przerw (test powtarzalnego cyklu).
-    4. Rozkład susz według godzin dnia (06:00–23:54).
-    """
-    if not enriched_all:
-        return None
-
-    hits_2 = np.array([1 if r["raw_hits"] == 2 else 0 for r in enriched_all], dtype=np.int32)
-    g2 = compute_gap_stats(hits_2 == 1)
-    gaps = g2["all_gaps"]
-    num_gaps = len(gaps)
-
-    obs_gt15 = sum(1 for g in gaps if g > threshold)
-    obs_gt30 = sum(1 for g in gaps if g > 30)
-    theo_pct_gt15 = ((1.0 - THEO_P_2OF2) ** (threshold + 1)) * 100.0
-    theo_pct_gt30 = ((1.0 - THEO_P_2OF2) ** 31) * 100.0
-    obs_pct_gt15 = (obs_gt15 / num_gaps * 100.0) if num_gaps > 0 else 0.0
-    obs_pct_gt30 = (obs_gt30 / num_gaps * 100.0) if num_gaps > 0 else 0.0
-
-    rep_in_drought = [r["total_repeats_keno"] for r in enriched_all if r["over_threshold"]]
-    rep_outside = [r["total_repeats_keno"] for r in enriched_all if not r["over_threshold"]]
-    avg_rep_drought = float(np.mean(rep_in_drought)) if rep_in_drought else 0.0
-    avg_rep_outside = float(np.mean(rep_outside)) if rep_outside else 0.0
-
-    if len(gaps) >= 5 and np.std(gaps[:-1]) > 0 and np.std(gaps[1:]) > 0:
-        autocorr_lag1 = float(np.corrcoef(gaps[:-1], gaps[1:])[0, 1])
-    else:
-        autocorr_lag1 = 0.0
-
-    hour_stats = {}
-    for r in enriched_all:
-        t_str = r.get("Czas", "")
-        if ":" in t_str:
-            hh = t_str.split(":")[0].zfill(2)
-            st_h = hour_stats.setdefault(hh, {"total": 0, "drought": 0, "hits2": 0, "sum_rep": 0})
-            st_h["total"] += 1
-            if r["over_threshold"]:
-                st_h["drought"] += 1
-            if r["raw_hits"] == 2:
-                st_h["hits2"] += 1
-            st_h["sum_rep"] += r["total_repeats_keno"]
-
-    hour_rows = []
-    for hh in sorted(hour_stats.keys()):
-        d = hour_stats[hh]
-        if d["total"] >= 10:
-            hour_rows.append({
-                "Godzina": f"{hh}:00",
-                "Losowań": d["total"],
-                "% w suszy >15": round(d["drought"] / d["total"] * 100.0, 1),
-                "% trafień 2/2": round(d["hits2"] / d["total"] * 100.0, 2),
-                "Śr. powtórek Keno": round(d["sum_rep"] / d["total"], 2),
-            })
-
+def summarize_3(hits_arr, objective="balanced"):
+    n = len(hits_arr)
+    if n == 0:
+        return {}
+    h3 = (hits_arr == 3)
+    h2 = (hits_arr == 2)
+    hge2 = (hits_arr >= 2)
+    h1 = (hits_arr == 1)
+    hge1 = (hits_arr >= 1)
+    h0 = (hits_arr == 0)
+    g3 = compute_gap_stats(h3)
+    g2 = compute_gap_stats(hge2)
+    g1 = compute_gap_stats(hge1)
     return {
-        "num_gaps": num_gaps,
-        "obs_gt15": obs_gt15,
-        "obs_pct_gt15": round(obs_pct_gt15, 1),
-        "theo_pct_gt15": round(theo_pct_gt15, 1),
-        "obs_gt30": obs_gt30,
-        "obs_pct_gt30": round(obs_pct_gt30, 1),
-        "theo_pct_gt30": round(theo_pct_gt30, 1),
-        "max_gap": g2["max_gap"],
-        "avg_rep_drought": round(avg_rep_drought, 2),
-        "avg_rep_outside": round(avg_rep_outside, 2),
-        "autocorr_lag1": round(autocorr_lag1, 3),
-        "hour_df": pd.DataFrame(hour_rows),
+        "N": n,
+        "Score": round(calc_score_3(hits_arr, objective), 2),
+        "Traf_3z3": int(h3.sum()),
+        "Pct_3z3": round(float(h3.mean() * 100.0), 2),
+        "Traf_2z3": int(h2.sum()),
+        "Pct_2z3": round(float(h2.mean() * 100.0), 2),
+        "Traf_min2z3": int(hge2.sum()),
+        "Pct_min2z3": round(float(hge2.mean() * 100.0), 2),
+        "Traf_1z3": int(h1.sum()),
+        "Traf_min1z3": int(hge1.sum()),
+        "Pct_min1z3": round(float(hge1.mean() * 100.0), 2),
+        "Pudla_0z3": int(h0.sum()),
+        "Pct_liczb": round(float(hits_arr.sum() / (3.0 * n) * 100.0), 2),
+        "Akt_odst_3z3": g3["curr"],
+        "Sr_odst_3z3": g3["avg"],
+        "Max_odst_3z3": g3["max"],
+        "Akt_odst_min2z3": g2["curr"],
+        "Sr_odst_min2z3": g2["avg"],
+        "Max_odst_min2z3": g2["max"],
+        "Akt_odst_min1z3": g1["curr"],
+        "Seria_min2z3": g2["streak"],
+        "Seria_min1z3": g1["streak"],
     }
+
+
+def choose_extra_ball_idx(method_key, blocked_mask, ctx):
+    """Wybiera najlepszą dodatkową 1 liczbę (indeks 0..69) spoza `blocked_mask`."""
+    if method_key == "M1_hot20":
+        scores = ctx["hot20"].astype(np.float64).copy()
+        scores += ctx["hot_hist"] * 1e-4
+    elif method_key == "M2_bayes_rep":
+        scores = np.full(70, -1e6, dtype=np.float64)
+        act = ctx["cur_act"]
+        scores[act] = ctx["bayes_rate"][act]
+        if np.all(blocked_mask[act]):
+            scores = ctx["hot20"].astype(np.float64).copy()
+    elif method_key == "M3_cold":
+        scores = ctx["overdue"].astype(np.float64).copy()
+    elif method_key == "M4_cooc":
+        picked = ctx["picked_indices"]
+        if picked:
+            scores = ctx["cooc"][picked].sum(axis=0).astype(np.float64)
+            scores += ctx["hot_hist"] * 1e-4
+        else:
+            scores = ctx["hot_hist"].astype(np.float64).copy()
+    elif method_key == "M5_hot_hist":
+        scores = ctx["hot_hist"].astype(np.float64).copy()
+    elif method_key == "M6_chain":
+        chain = ctx["chain_act"]
+        if len(chain) > 0 and not np.all(blocked_mask[chain]):
+            scores = np.full(70, -1e6, dtype=np.float64)
+            scores[chain] = ctx["hot50"][chain] + ctx["bayes_rate"][chain] * 0.1
+        else:
+            scores = ctx["hot20"].astype(np.float64).copy()
+    else:
+        scores = ctx["hot20"].astype(np.float64).copy()
+
+    scores[blocked_mask] = -1e18
+    return int(np.argmax(scores))
+
+
+def build_picks_for_window(
+    t_idx, v_pos, W, nums_mat, P_pos, history_limit,
+    strictness, fb_method, base_ctx, need_k=3
+):
+    """
+    Zwraca listę `need_k` krotek (ball_1_70, source_label, is_fallback).
+    Remisy rozstrzygane są po impetach z ost. 3 przejść, długoterminowej pozycji
+    i bayesowskiej powtarzalności konkretnej liczby (bez faworyzowania 01, 02, 03).
+    """
+    win_steps = W - 1
+    win_hits = P_pos[v_pos] - P_pos[v_pos - win_steps]
+    last2_hits = P_pos[v_pos] - P_pos[max(0, v_pos - 2)]
+    last3_hits = P_pos[v_pos] - P_pos[max(0, v_pos - 3)]
+    lt_hits = P_pos[v_pos] - P_pos[max(0, v_pos - history_limit)]
+    ball_bayes_at_pos = base_ctx["bayes_rate"][nums_mat[t_idx] - 1]
+
+    thr = repeat_threshold_for_window(W, strictness=strictness)
+    pos_idx = np.arange(20)
+    order = np.lexsort((pos_idx, -ball_bayes_at_pos, -lt_hits, -last3_hits, -win_hits))
+
+    picks = []
+    blocked = np.zeros(70, dtype=bool)
+    picked_indices = []
+
+    for p in order:
+        p = int(p)
+        wh = int(win_hits[p])
+        if wh < thr:
+            continue
+        if strictness == "strict" and int(last2_hits[p]) == 0:
+            continue
+        ball = int(nums_mat[t_idx, p])
+        b_i = ball - 1
+        if blocked[b_i]:
+            continue
+        blocked[b_i] = True
+        picked_indices.append(b_i)
+        picks.append((ball, f"Powt. P{p+1:02d} ({wh}/{win_steps})", False))
+        if len(picks) == need_k:
+            break
+
+    while len(picks) < need_k:
+        ctx_step = dict(base_ctx)
+        ctx_step["picked_indices"] = picked_indices
+        extra_idx = choose_extra_ball_idx(fb_method, blocked, ctx_step)
+        blocked[extra_idx] = True
+        picked_indices.append(extra_idx)
+        picks.append((extra_idx + 1, FALLBACK_SHORT[fb_method], True))
+
+    return picks, thr
 
 
 # =====================================================================
-# SILNIK V3: ZAKRESY 2–20 + 5 STRATEGII (W TYM FILTR WYGASANIA E) + WALK-FORWARD
+# GŁÓWNY SILNIK ANALIZY (ZAKRESY 3..25, FALLBACK BENCHMARK, WALK-FORWARD)
 # =====================================================================
 @st.cache_data(ttl=60)
-def run_v3_algorithm(df_input, history_limit=1500, min_w=2, max_w=20, recent_window=150):
+def run_full_engine(df_input, history_limit=1500, objective="balanced", strictness="standard", fb_override="AUTO"):
     n = len(df_input)
     valid_trans = compute_valid_transitions(df_input)
-    excluded_count = int((~valid_trans).sum())
+    excluded_night = int((~valid_trans).sum())
 
     nums_mat = np.array(df_input["numbers_list"].tolist(), dtype=np.int32)
-    sets_list = df_input["numbers_set"].tolist()
     draw_ids = df_input["draw_id"].tolist()
     draw_times = df_input["draw_time"].tolist()
 
     valid_k = np.where(valid_trans)[0]
     nv = len(valid_k)
-    if nv < max_w + 10:
+    max_w = max(RANGES)
+    if nv < max_w + 20:
         return None
+
+    B = np.zeros((n, 70), dtype=np.int32)
+    for r_i in range(n):
+        B[r_i, nums_mat[r_i] - 1] = 1
+    P_B = np.vstack([np.zeros((1, 70), dtype=np.int32), np.cumsum(B, axis=0)])
 
     H_pos = np.zeros((nv, 20), dtype=np.int32)
     App_num = np.zeros((nv, 70), dtype=np.int32)
     Rep_num = np.zeros((nv, 70), dtype=np.int32)
-    total_rep_per_valid = np.zeros(nv, dtype=np.int32)
-
-    for v_i, k in enumerate(valid_k):
-        row_nums = nums_mat[k]
-        nxt_set = sets_list[k + 1]
-        rep_c = 0
+    for vi, k in enumerate(valid_k):
+        rn = nums_mat[k]
+        nxt_b = B[k + 1]
+        App_num[vi, rn - 1] = 1
         for p in range(20):
-            ball = row_nums[p]
-            App_num[v_i, ball - 1] = 1
-            if ball in nxt_set:
-                H_pos[v_i, p] = 1
-                Rep_num[v_i, ball - 1] = 1
-                rep_c += 1
-        total_rep_per_valid[v_i] = rep_c
+            ball = rn[p]
+            if nxt_b[ball - 1] == 1:
+                H_pos[vi, p] = 1
+                Rep_num[vi, ball - 1] = 1
 
     P_pos = np.vstack([np.zeros((1, 20), dtype=np.int32), np.cumsum(H_pos, axis=0)])
     P_app = np.vstack([np.zeros((1, 70), dtype=np.int32), np.cumsum(App_num, axis=0)])
@@ -422,740 +492,650 @@ def run_v3_algorithm(df_input, history_limit=1500, min_w=2, max_w=20, recent_win
     eligible_t = [int(k) for k in valid_k if V_pref[k] >= (max_w - 1)]
     eval_indices = eligible_t[-history_limit:]
     num_eval = len(eval_indices)
-    if num_eval < 50:
+    if num_eval < 30:
         return None
 
-    pos_indices = np.arange(20)
-    num_w = max_w - min_w + 1
-    hits_by_w = np.zeros((num_w, num_eval), dtype=np.int32)
-    picks_by_w = np.zeros((num_w, num_eval, 2), dtype=np.int32)
-    pos_by_w = np.zeros((num_w, num_eval, 2), dtype=np.int32)
+    # 1. Benchmark 6 metod doboru dodatkowej 1 liczby (ściśle przyczynowy)
+    first_t = eval_indices[0]
+    cooc = (B[:first_t].T @ B[:first_t]).astype(np.int32)
+    last_seen = np.full(70, -1, dtype=np.int32)
+    for r in range(first_t):
+        last_seen[nums_mat[r] - 1] = r
 
-    range_rows = []
-    now_picks_by_w = {}
+    fb_hits = {k: np.zeros(num_eval, dtype=np.int32) for k in FALLBACK_KEYS}
+    cursor = first_t
+    step_contexts = []
+
+    for idx_i, t in enumerate(eval_indices):
+        while cursor <= t:
+            act_c = nums_mat[cursor] - 1
+            cooc[np.ix_(act_c, act_c)] += 1
+            last_seen[act_c] = cursor
+            cursor += 1
+
+        v_pos = int(V_pref[t])
+        cur_act = nums_mat[t] - 1
+        prev_act = nums_mat[t - 1] - 1 if (t > 0 and valid_trans[t - 1]) else np.array([], dtype=np.int32)
+        chain_act = np.intersect1d(cur_act, prev_act)
+
+        lt_v0 = max(0, v_pos - history_limit)
+        app_c = P_app[v_pos] - P_app[lt_v0]
+        rep_c = P_rep[v_pos] - P_rep[lt_v0]
+        bayes_rate = (rep_c + 10.0 * THEO_SINGLE) / (app_c + 10.0)
+
+        hot20 = P_B[t + 1] - P_B[max(0, t + 1 - 20)]
+        hot50 = P_B[t + 1] - P_B[max(0, t + 1 - 50)]
+        hot_hist = P_B[t + 1] - P_B[max(0, t + 1 - history_limit)]
+        overdue = t - last_seen
+
+        wh10 = P_pos[v_pos] - P_pos[v_pos - 9]
+        anchor_idx = int(nums_mat[t, int(np.argmax(wh10))] - 1)
+        blocked_anchor = np.zeros(70, dtype=bool)
+        blocked_anchor[anchor_idx] = True
+
+        ctx_eval = {
+            "cur_act": cur_act,
+            "chain_act": chain_act,
+            "bayes_rate": bayes_rate,
+            "hot20": hot20,
+            "hot50": hot50,
+            "hot_hist": hot_hist,
+            "overdue": overdue,
+            "cooc": cooc,
+            "picked_indices": [anchor_idx],
+        }
+        nxt_b = B[t + 1]
+        for fk in FALLBACK_KEYS:
+            pick_idx = choose_extra_ball_idx(fk, blocked_anchor, ctx_eval)
+            fb_hits[fk][idx_i] = int(nxt_b[pick_idx])
+        step_contexts.append((t, v_pos))
+
+    fb_rows = []
+    for fk in FALLBACK_KEYS:
+        h_arr = fb_hits[fk]
+        cnt = int(h_arr.sum())
+        pct = float(h_arr.mean() * 100.0)
+        g = compute_gap_stats(h_arr == 1)
+        fb_rows.append({
+            "key": fk,
+            "Metoda": FALLBACK_NAMES[fk],
+            "Trafień": cnt,
+            "Testów": num_eval,
+            "Skuteczność %": round(pct, 2),
+            "vs Teoria (28.57%)": round(pct - THEO_SINGLE * 100.0, 2),
+            "Śr. odstęp": g["avg"],
+            "Max odstęp": g["max"],
+        })
+    df_fb = pd.DataFrame(fb_rows).sort_values(
+        by=["Skuteczność %", "Trafień"], ascending=False
+    ).reset_index(drop=True)
+    best_fb_auto = str(df_fb.iloc[0]["key"])
+    active_fb = best_fb_auto if fb_override == "AUTO" else fb_override
+
+    # 2. Przebieg wszystkich 13 zakresów z aktywną metodą dodatkowej 1 liczby
+    num_w = len(RANGES)
+    hits2_w = np.zeros((num_w, num_eval), dtype=np.int32)
+    hits3_w = np.zeros((num_w, num_eval), dtype=np.int32)
+    fb_used_2 = np.zeros(num_w, dtype=np.int32)
+    fb_used_3 = np.zeros(num_w, dtype=np.int32)
+    logs_2_by_w = {W: [] for W in RANGES}
+    logs_3_by_w = {W: [] for W in RANGES}
+
+    cooc2 = (B[:first_t].T @ B[:first_t]).astype(np.int32)
+    last_seen2 = np.full(70, -1, dtype=np.int32)
+    for r in range(first_t):
+        last_seen2[nums_mat[r] - 1] = r
+    cursor2 = first_t
+
+    for idx_i, (t, v_pos) in enumerate(step_contexts):
+        while cursor2 <= t:
+            act_c = nums_mat[cursor2] - 1
+            cooc2[np.ix_(act_c, act_c)] += 1
+            last_seen2[act_c] = cursor2
+            cursor2 += 1
+
+        cur_act = nums_mat[t] - 1
+        prev_act = nums_mat[t - 1] - 1 if (t > 0 and valid_trans[t - 1]) else np.array([], dtype=np.int32)
+        chain_act = np.intersect1d(cur_act, prev_act)
+        lt_v0 = max(0, v_pos - history_limit)
+        app_c = P_app[v_pos] - P_app[lt_v0]
+        rep_c = P_rep[v_pos] - P_rep[lt_v0]
+        bayes_rate = (rep_c + 10.0 * THEO_SINGLE) / (app_c + 10.0)
+
+        base_ctx = {
+            "cur_act": cur_act,
+            "chain_act": chain_act,
+            "bayes_rate": bayes_rate,
+            "hot20": P_B[t + 1] - P_B[max(0, t + 1 - 20)],
+            "hot50": P_B[t + 1] - P_B[max(0, t + 1 - 50)],
+            "hot_hist": P_B[t + 1] - P_B[max(0, t + 1 - history_limit)],
+            "overdue": t - last_seen2,
+            "cooc": cooc2,
+        }
+        nxt_b = B[t + 1]
+
+        for w_i, W in enumerate(RANGES):
+            picks3, _ = build_picks_for_window(
+                t, v_pos, W, nums_mat, P_pos, history_limit,
+                strictness, active_fb, base_ctx, need_k=3
+            )
+            picks2 = picks3[:2]
+            c2 = sum(int(nxt_b[b - 1]) for b, _, _ in picks2)
+            c3 = sum(int(nxt_b[b - 1]) for b, _, _ in picks3)
+            hits2_w[w_i, idx_i] = c2
+            hits3_w[w_i, idx_i] = c3
+            if any(isf for _, _, isf in picks2):
+                fb_used_2[w_i] += 1
+            if any(isf for _, _, isf in picks3):
+                fb_used_3[w_i] += 1
+            logs_2_by_w[W].append((t, picks2, c2))
+            logs_3_by_w[W].append((t, picks3, c3))
+
+    rows_2 = []
+    rows_3 = []
+    for w_i, W in enumerate(RANGES):
+        s2 = summarize_2(hits2_w[w_i], objective)
+        s2["Zakres"] = W
+        s2["Próg powt."] = f">={repeat_threshold_for_window(W, strictness)}"
+        s2["% z dodatkową"] = round(fb_used_2[w_i] / num_eval * 100.0, 1)
+        rows_2.append(s2)
+
+        s3 = summarize_3(hits3_w[w_i], objective)
+        s3["Zakres"] = W
+        s3["Próg powt."] = f">={repeat_threshold_for_window(W, strictness)}"
+        s3["% z dodatkową"] = round(fb_used_3[w_i] / num_eval * 100.0, 1)
+        rows_3.append(s3)
+
+    df_ranges_2 = pd.DataFrame(rows_2).sort_values(
+        by=["Score", "Pct_min1z2", "Pct_2z2"], ascending=False
+    ).reset_index(drop=True)
+    df_ranges_2.insert(0, "Rank", range(1, len(df_ranges_2) + 1))
+
+    df_ranges_3 = pd.DataFrame(rows_3).sort_values(
+        by=["Score", "Pct_min2z3", "Pct_3z3"], ascending=False
+    ).reset_index(drop=True)
+    df_ranges_3.insert(0, "Rank", range(1, len(df_ranges_3) + 1))
+
+    best_W_2 = int(df_ranges_2.iloc[0]["Zakres"])
+    best_W_3 = int(df_ranges_3.iloc[0]["Zakres"])
+
+    # 3. Uczciwy test Walk-Forward automatycznego wyboru najlepszego zakresu
+    warmup = min(200, max(30, num_eval // 4))
+    wf_len = num_eval - warmup
+    wf_hits_2 = np.zeros(wf_len, dtype=np.int32)
+    wf_hits_3 = np.zeros(wf_len, dtype=np.int32)
+    wf_log_2 = []
+    wf_log_3 = []
+
+    p2_2_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits2_w == 2).astype(np.int32), axis=1)])
+    p2_ge1_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits2_w >= 1).astype(np.int32), axis=1)])
+    p2_s_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum(hits2_w, axis=1)])
+
+    p3_3_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits3_w == 3).astype(np.int32), axis=1)])
+    p3_ge2_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits3_w >= 2).astype(np.int32), axis=1)])
+    p3_ge1_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits3_w >= 1).astype(np.int32), axis=1)])
+
+    for j, idx_i in enumerate(range(warmup, num_eval)):
+        r2_2 = p2_2_pref[:, idx_i] / idx_i
+        r2_ge1 = p2_ge1_pref[:, idx_i] / idx_i
+        r2_s = p2_s_pref[:, idx_i] / (2.0 * idx_i)
+        if objective == "full":
+            sc2 = r2_2 / THEO_2_2
+        elif objective == "frequent":
+            sc2 = 0.75 * (r2_ge1 / THEO_2_GE1) + 0.25 * (r2_2 / THEO_2_2)
+        else:
+            sc2 = 0.45 * (r2_ge1 / THEO_2_GE1) + 0.35 * (r2_2 / THEO_2_2) + 0.20 * (r2_s / THEO_SINGLE)
+        chosen_W2 = RANGES[int(np.argmax(sc2))]
+        t_step, p_step2, c2 = logs_2_by_w[chosen_W2][idx_i]
+        wf_hits_2[j] = c2
+        wf_log_2.append({
+            "Nr": draw_ids[t_step],
+            "Czas": draw_times[t_step],
+            "Zakres": f"Z{chosen_W2}",
+            "Typy": ", ".join(f"{b:02d}" for b, _, _ in p_step2),
+            "Źródła": " | ".join(s for _, s, _ in p_step2),
+            "raw_hits": c2,
+            "used_fb": any(isf for _, _, isf in p_step2),
+        })
+
+        r3_3 = p3_3_pref[:, idx_i] / idx_i
+        r3_ge2 = p3_ge2_pref[:, idx_i] / idx_i
+        r3_ge1 = p3_ge1_pref[:, idx_i] / idx_i
+        if objective == "full":
+            sc3 = 0.65 * (r3_3 / THEO_3_3) + 0.35 * (r3_ge2 / THEO_3_GE2)
+        elif objective == "frequent":
+            sc3 = 0.50 * (r3_ge1 / THEO_3_GE1) + 0.40 * (r3_ge2 / THEO_3_GE2) + 0.10 * (r3_3 / THEO_3_3)
+        else:
+            sc3 = 0.40 * (r3_ge2 / THEO_3_GE2) + 0.35 * (r3_ge1 / THEO_3_GE1) + 0.25 * (r3_3 / THEO_3_3)
+        chosen_W3 = RANGES[int(np.argmax(sc3))]
+        t_step3, p_step3, c3 = logs_3_by_w[chosen_W3][idx_i]
+        wf_hits_3[j] = c3
+        wf_log_3.append({
+            "Nr": draw_ids[t_step3],
+            "Czas": draw_times[t_step3],
+            "Zakres": f"Z{chosen_W3}",
+            "Typy": ", ".join(f"{b:02d}" for b, _, _ in p_step3),
+            "Źródła": " | ".join(s for _, s, _ in p_step3),
+            "raw_hits": c3,
+            "used_fb": any(isf for _, _, isf in p_step3),
+        })
+
+    wf_stats_2 = summarize_2(wf_hits_2, objective)
+    wf_stats_3 = summarize_3(wf_hits_3, objective)
+
+    # 4. Aktualne typy na kolejne losowanie
+    while cursor2 <= n - 1:
+        act_c = nums_mat[cursor2] - 1
+        cooc2[np.ix_(act_c, act_c)] += 1
+        last_seen2[act_c] = cursor2
+        cursor2 += 1
 
     t_last = n - 1
     v_pos_last = int(V_pref[t_last])
+    cur_act_last = nums_mat[t_last] - 1
+    prev_act_last = nums_mat[t_last - 1] - 1 if (t_last > 0 and valid_trans[t_last - 1]) else np.array([], dtype=np.int32)
+    chain_last = np.intersect1d(cur_act_last, prev_act_last)
+    lt_v0_last = max(0, v_pos_last - history_limit)
+    app_last = P_app[v_pos_last] - P_app[lt_v0_last]
+    rep_last = P_rep[v_pos_last] - P_rep[lt_v0_last]
+    bayes_last = (rep_last + 10.0 * THEO_SINGLE) / (app_last + 10.0)
 
-    # 1. Ocena wszystkich zakresów W = 2..20
-    for w_idx, W in enumerate(range(min_w, max_w + 1)):
-        win_steps = W - 1
-        for idx_i, t in enumerate(eval_indices):
-            v_pos = int(V_pref[t])
-            win_hits = P_pos[v_pos] - P_pos[v_pos - win_steps]
-            lt_start = max(0, v_pos - history_limit)
-            lt_hits = P_pos[v_pos] - P_pos[lt_start]
-
-            order = np.lexsort((pos_indices, -lt_hits, -win_hits))
-            p1, p2 = int(order[0]), int(order[1])
-            b1, b2 = int(nums_mat[t, p1]), int(nums_mat[t, p2])
-
-            picks_by_w[w_idx, idx_i, 0] = b1
-            picks_by_w[w_idx, idx_i, 1] = b2
-            pos_by_w[w_idx, idx_i, 0] = p1
-            pos_by_w[w_idx, idx_i, 1] = p2
-
-            nxt_set = sets_list[t + 1]
-            hits_by_w[w_idx, idx_i] = (1 if b1 in nxt_set else 0) + (1 if b2 in nxt_set else 0)
-
-        full_stats = summarize_hits_array(hits_by_w[w_idx])
-        rec_stats = summarize_hits_array(hits_by_w[w_idx, -min(recent_window, num_eval):])
-        adapt_score = round(0.60 * full_stats["Score"] + 0.40 * rec_stats["Score"], 2)
-
-        win_hits_now = P_pos[v_pos_last] - P_pos[v_pos_last - win_steps]
-        lt_hits_now = P_pos[v_pos_last] - P_pos[max(0, v_pos_last - history_limit)]
-        order_now = np.lexsort((pos_indices, -lt_hits_now, -win_hits_now))
-        p1_n, p2_n = int(order_now[0]), int(order_now[1])
-        b1_n, b2_n = int(nums_mat[t_last, p1_n]), int(nums_mat[t_last, p2_n])
-        now_picks_by_w[w_idx] = (b1_n, b2_n, p1_n, p2_n)
-
-        range_rows.append({
-            "Zakres": W,
-            "Score_1500": full_stats["Score"],
-            "Score_150": rec_stats["Score"],
-            "Score_Adapt": adapt_score,
-            "Traf_2z2": full_stats["Traf_2z2"],
-            "Pct_2z2": full_stats["Pct_2z2"],
-            "Pct_2z2_150": rec_stats["Pct_2z2"],
-            "Traf_min1z2": full_stats["Traf_min1z2"],
-            "Pct_min1z2": full_stats["Pct_min1z2"],
-            "Skut_liczb_pct": full_stats["Skut_liczb_pct"],
-            "Akt_odstep_2z2": full_stats["Akt_odstep_2z2"],
-            "Sr_odstep_2z2": full_stats["Sr_odstep_2z2"],
-            "Med_odstep_2z2": full_stats["Med_odstep_2z2"],
-            "Max_odstep_2z2": full_stats["Max_odstep_2z2"],
-            "Akt_odstep_1z2": full_stats["Akt_odstep_1z2"],
-            "Sr_odstep_1z2": full_stats["Sr_odstep_1z2"],
-            "Max_odstep_1z2": full_stats["Max_odstep_1z2"],
-            "Poz_1": p1_n + 1,
-            "Poz_2": p2_n + 1,
-            "Liczba_1": b1_n,
-            "Liczba_2": b2_n,
-        })
-
-    # 2. WALK-FORWARD (OUT-OF-SAMPLE) DLA 5 STRATEGII
-    warmup = min(300, num_eval // 3)
-    wf_len = num_eval - warmup
-
-    w_hit2_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum((hits_by_w == 2).astype(np.int32), axis=1)])
-    w_balls_pref = np.hstack([np.zeros((num_w, 1), dtype=np.int32), np.cumsum(hits_by_w, axis=1)])
-
-    strat_keys = [
-        "A_single_best",
-        "B_top5_consensus",
-        "C_adaptive_top5",
-        "D_hybrid_pos_num",
-        "E_fresh_anti_cold",
-    ]
-    strat_names = {
-        "A_single_best": "A: Pojedynczy lider (v1)",
-        "B_top5_consensus": "B: Konsensus TOP 5 zakresów",
-        "C_adaptive_top5": "C: Adaptacyjna (1500 + forma 150)",
-        "D_hybrid_pos_num": "D: Hybryda (Zakresy + Powt. liczb)",
-        "E_fresh_anti_cold": "E: Filtr Wygasania (bez zimnych 0/2 pozycji)",
+    base_ctx_last = {
+        "cur_act": cur_act_last,
+        "chain_act": chain_last,
+        "bayes_rate": bayes_last,
+        "hot20": P_B[n] - P_B[max(0, n - 20)],
+        "hot50": P_B[n] - P_B[max(0, n - 50)],
+        "hot_hist": P_B[n] - P_B[max(0, n - history_limit)],
+        "overdue": t_last - last_seen2,
+        "cooc": cooc2,
     }
-    wf_hits = {k: np.zeros(wf_len, dtype=np.int32) for k in strat_keys}
-    wf_logs = {k: [] for k in strat_keys}
 
-    def select_picks_for_step(step_t, v_pos, score_all, score_adapt, w_picks_getter):
-        best_a = int(np.argmax(score_all))
-        a1, a2, ap1, ap2 = w_picks_getter(best_a)
-
-        top5_b = np.argsort(-score_all)[:5]
-        votes_b = {}
-        pos_map = {int(nums_mat[step_t, p]): p for p in range(20)}
-        for wi in top5_b:
-            wt = max(0.01, float(score_all[wi]))
-            x1, x2, _, _ = w_picks_getter(wi)
-            votes_b[x1] = votes_b.get(x1, 0.0) + wt * 1.15
-            votes_b[x2] = votes_b.get(x2, 0.0) + wt * 1.00
-        bb = sorted(votes_b.items(), key=lambda x: (-x[1], x[0]))[:2]
-        b1, b2 = bb[0][0], bb[1][0]
-
-        top5_c = np.argsort(-score_adapt)[:5]
-        votes_c = {}
-        for wi in top5_c:
-            wt = max(0.01, float(score_adapt[wi]))
-            x1, x2, _, _ = w_picks_getter(wi)
-            votes_c[x1] = votes_c.get(x1, 0.0) + wt * 1.15
-            votes_c[x2] = votes_c.get(x2, 0.0) + wt * 1.00
-        cc = sorted(votes_c.items(), key=lambda x: (-x[1], x[0]))[:2]
-        c1, c2 = cc[0][0], cc[1][0]
-
-        lt_start_v = max(0, v_pos - history_limit)
-        app_cnt = P_app[v_pos] - P_app[lt_start_v]
-        rep_cnt = P_rep[v_pos] - P_rep[lt_start_v]
-        num_rep_rate = (rep_cnt + 5.714) / (app_cnt + 20.0)
-        prev_set = sets_list[step_t - 1] if (step_t > 0 and valid_trans[step_t - 1]) else set()
-        max_vote = max(votes_c.values()) if votes_c else 1.0
-
-        cand_d = {}
-        cand_e = {}
-        last2_hits_vec = P_pos[v_pos] - P_pos[max(0, v_pos - 2)]
-        last3_hits_vec = P_pos[v_pos] - P_pos[max(0, v_pos - 3)]
-        last5_hits_vec = P_pos[v_pos] - P_pos[max(0, v_pos - 5)]
-
-        best_c_w = int(top5_c[0] + min_w)
-        w_steps_e = min(best_c_w - 1, v_pos)
-
-        for p in range(20):
-            ball = int(nums_mat[step_t, p])
-            s_range = votes_c.get(ball, 0.0) / max_vote
-            s_pos5 = float(last5_hits_vec[p]) / 5.0
-            s_num = (float(num_rep_rate[ball - 1]) - THEO_P_SINGLE) * 4.5
-            s_chain = 0.08 if ball in prev_set else 0.0
-            cand_d[ball] = 0.55 * s_range + 0.20 * s_pos5 + 0.17 * s_num + s_chain
-
-            # E: Filtr Wygasania — karze pozycje zimne (0/2 w ostatnich 2 przejściach)
-            hits_l2 = int(last2_hits_vec[p])
-            hits_l3 = int(last3_hits_vec[p])
-            cold_penalty = -0.35 if hits_l2 == 0 else (0.15 * hits_l2)
-            s_win_w = float(P_pos[v_pos, p] - P_pos[v_pos - w_steps_e, p]) / max(1, w_steps_e)
-            s_hot_ball = 0.18 if ball in prev_set else 0.0
-            cand_e[ball] = 0.40 * s_range + 0.25 * s_win_w + 0.20 * (hits_l3 / 3.0) + cold_penalty + s_hot_ball
-
-        dd = sorted(cand_d.items(), key=lambda x: (-x[1], x[0]))[:2]
-        d1, d2 = dd[0][0], dd[1][0]
-
-        ee = sorted(cand_e.items(), key=lambda x: (-x[1], x[0]))[:2]
-        e1, e2 = ee[0][0], ee[1][0]
-
-        picks = {
-            "A_single_best": (a1, a2, ap1, ap2),
-            "B_top5_consensus": (b1, b2, pos_map[b1], pos_map[b2]),
-            "C_adaptive_top5": (c1, c2, pos_map[c1], pos_map[c2]),
-            "D_hybrid_pos_num": (d1, d2, pos_map[d1], pos_map[d2]),
-            "E_fresh_anti_cold": (e1, e2, pos_map[e1], pos_map[e2]),
-        }
-        meta = {
-            "best_a_W": best_a + min_w,
-            "top5_b_W": [int(i + min_w) for i in top5_b],
-            "top5_c_W": [int(i + min_w) for i in top5_c],
-            "last2_hits": last2_hits_vec,
-            "last5_hits": last5_hits_vec,
-            "prev_set": prev_set,
-        }
-        return picks, meta
-
-    for j, idx_i in enumerate(range(warmup, num_eval)):
-        t = eval_indices[idx_i]
-        v_pos = int(V_pref[t])
-        nxt_set = sets_list[t + 1]
-        tot_rep_keno = int(total_rep_per_valid[v_pos])
-
-        p2_all = w_hit2_pref[:, idx_i] / idx_i
-        pb_all = w_balls_pref[:, idx_i] / (2.0 * idx_i)
-        score_all = 0.60 * (p2_all / THEO_P_2OF2) + 0.40 * (pb_all / THEO_P_SINGLE)
-
-        r_start = max(0, idx_i - recent_window)
-        denom_rec = idx_i - r_start
-        p2_rec = (w_hit2_pref[:, idx_i] - w_hit2_pref[:, r_start]) / denom_rec
-        pb_rec = (w_balls_pref[:, idx_i] - w_balls_pref[:, r_start]) / (2.0 * denom_rec)
-        score_rec = 0.60 * (p2_rec / THEO_P_2OF2) + 0.40 * (pb_rec / THEO_P_SINGLE)
-
-        score_adapt = 0.60 * score_all + 0.40 * score_rec
-
-        picks_dict, _ = select_picks_for_step(
-            t, v_pos, score_all, score_adapt,
-            lambda wi: (
-                int(picks_by_w[wi, idx_i, 0]),
-                int(picks_by_w[wi, idx_i, 1]),
-                int(pos_by_w[wi, idx_i, 0]),
-                int(pos_by_w[wi, idx_i, 1]),
-            )
-        )
-
-        for sk in strat_keys:
-            x1, x2, p1, p2 = picks_dict[sk]
-            c = (1 if x1 in nxt_set else 0) + (1 if x2 in nxt_set else 0)
-            wf_hits[sk][j] = c
-            wf_logs[sk].append({
-                "Nr źródłowy": draw_ids[t],
-                "Czas": draw_times[t],
-                "Cel (T+1)": draw_ids[t + 1],
-                "Pozycje": f"P{p1+1:02d}, P{p2+1:02d}",
-                "Wybrane 2": f"{x1:02d}, {x2:02d}",
-                "Wynik": f"{c}/2",
-                "raw_hits": c,
-                "total_repeats_keno": tot_rep_keno,
-            })
-
-    strat_summary_rows = []
-    for sk in strat_keys:
-        st_s = summarize_hits_array(wf_hits[sk])
-        st_s["key"] = sk
-        st_s["Strategia"] = strat_names[sk]
-        strat_summary_rows.append(st_s)
-
-    df_strats = pd.DataFrame(strat_summary_rows).sort_values(
-        by=["Score", "Pct_2z2", "Pct_min1z2"], ascending=False
-    ).reset_index(drop=True)
-
-    # 3. AKTUALNE TYPY NA KOLEJNE LOSOWANIE
-    p2_now = w_hit2_pref[:, num_eval] / num_eval
-    pb_now = w_balls_pref[:, num_eval] / (2.0 * num_eval)
-    score_all_now = 0.60 * (p2_now / THEO_P_2OF2) + 0.40 * (pb_now / THEO_P_SINGLE)
-
-    r_start_n = max(0, num_eval - recent_window)
-    denom_rec_n = num_eval - r_start_n
-    p2_rec_n = (w_hit2_pref[:, num_eval] - w_hit2_pref[:, r_start_n]) / denom_rec_n
-    pb_rec_n = (w_balls_pref[:, num_eval] - w_balls_pref[:, r_start_n]) / (2.0 * denom_rec_n)
-    score_rec_n = 0.60 * (p2_rec_n / THEO_P_2OF2) + 0.40 * (pb_rec_n / THEO_P_SINGLE)
-    score_adapt_now = 0.60 * score_all_now + 0.40 * score_rec_n
-
-    current_picks, current_meta = select_picks_for_step(
-        t_last, v_pos_last, score_all_now, score_adapt_now,
-        lambda wi: now_picks_by_w[wi]
+    now_picks_2, thr_2_now = build_picks_for_window(
+        t_last, v_pos_last, best_W_2, nums_mat, P_pos, history_limit,
+        strictness, active_fb, base_ctx_last, need_k=2
+    )
+    now_picks_3, thr_3_now = build_picks_for_window(
+        t_last, v_pos_last, best_W_3, nums_mat, P_pos, history_limit,
+        strictness, active_fb, base_ctx_last, need_k=3
     )
 
+    blocked_2_now = np.zeros(70, dtype=bool)
+    p2_indices = []
+    for b, _, _ in now_picks_2:
+        blocked_2_now[b - 1] = True
+        p2_indices.append(b - 1)
+    ctx_standby = dict(base_ctx_last)
+    ctx_standby["picked_indices"] = p2_indices
+    standby_extra_ball = choose_extra_ball_idx(active_fb, blocked_2_now, ctx_standby) + 1
+
     return {
-        "df_ranges": pd.DataFrame(range_rows),
-        "df_strats": df_strats,
-        "current_picks": current_picks,
-        "current_meta": current_meta,
-        "wf_logs": wf_logs,
-        "excluded_night": excluded_count,
-        "evaluated_n": num_eval,
+        "num_eval": num_eval,
         "wf_len": wf_len,
-        "strat_names": strat_names,
+        "excluded_night": excluded_night,
+        "df_fb": df_fb,
+        "best_fb_auto": best_fb_auto,
+        "active_fb": active_fb,
+        "df_ranges_2": df_ranges_2,
+        "df_ranges_3": df_ranges_3,
+        "best_W_2": best_W_2,
+        "best_W_3": best_W_3,
+        "thr_2_now": thr_2_now,
+        "thr_3_now": thr_3_now,
+        "wf_stats_2": wf_stats_2,
+        "wf_stats_3": wf_stats_3,
+        "wf_log_2": wf_log_2,
+        "wf_log_3": wf_log_3,
+        "now_picks_2": now_picks_2,
+        "now_picks_3": now_picks_3,
+        "standby_extra_ball": standby_extra_ball,
     }
 
 
 # =====================================================================
-# HTML: PASEK DNA + TABELA 300 LOSOWAŃ (2/2 NA CZERWONO, SUSZA >15)
+# HTML: TABELA WALK-FORWARD ORAZ TABELA OSTATNICH LOSOWAŃ
 # =====================================================================
-def build_300_history_html(enriched_chronological, show_count=300, drought_threshold=15, only_highlights=False):
-    slice_chron = enriched_chronological[-show_count:]
-    if not slice_chron:
-        return "<p style='color:#aaa;'>Brak danych.</p>"
-
-    # 1. Pasek DNA (chronologicznie od lewej do prawej — 300 losowań jednym rzutem oka)
-    dna_cells = []
-    for r in slice_chron:
-        if r["raw_hits"] == 2:
-            bg = "#ff2e2e"
-            title = f"#{r['Nr źródłowy']} ({r['Czas']}) -> 2/2 TRAFIONE ({r['Wybrane 2']})"
-        elif r["miss_counter"] > 30:
-            bg = "#a855f7"
-            title = f"#{r['Nr źródłowy']} ({r['Czas']}) -> {r['Wynik']} | Susza #{r['miss_counter']}"
-        elif r["miss_counter"] > drought_threshold:
-            bg = "#f59e0b"
-            title = f"#{r['Nr źródłowy']} ({r['Czas']}) -> {r['Wynik']} | Susza #{r['miss_counter']}"
-        elif r["raw_hits"] == 1:
-            bg = "#334155"
-            title = f"#{r['Nr źródłowy']} ({r['Czas']}) -> 1/2 | Odstęp {r['miss_counter']}"
+def build_wf_table_html(log_chron, n_pick=2, show_count=150):
+    drought_thr = 15 if n_pick == 2 else 60
+    enriched = []
+    miss_c = 0
+    for row in log_chron:
+        r = dict(row)
+        if r["raw_hits"] == n_pick:
+            miss_c = 0
         else:
-            bg = "#1e2430"
-            title = f"#{r['Nr źródłowy']} ({r['Czas']}) -> 0/2 | Odstęp {r['miss_counter']}"
-        dna_cells.append(
-            f"<span title='{title}' style='display:inline-block;width:5px;height:14px;"
-            f"background:{bg};margin:1px;border-radius:1px;'></span>"
-        )
+            miss_c += 1
+        r["miss_c"] = miss_c
+        enriched.append(r)
 
-    # 2. Tabela 300 wierszy (od najnowszego na górze)
-    rows_rev = list(reversed(slice_chron))
-    table_rows = []
-    seen_spell_banners = set()
-
-    for r in rows_rev:
-        is_hit2 = (r["raw_hits"] == 2)
-        is_over15 = r["over_threshold"]
-        is_in_drought = r["in_drought"]
-
-        if only_highlights and (not is_hit2) and (not is_in_drought):
-            continue
-
-        # Nagłówek-separator strefy suszy >15
-        if is_in_drought and r["spell_id"] not in seen_spell_banners:
-            seen_spell_banners.add(r["spell_id"])
-            sev_color = "#c084fc" if r["spell_len"] > 30 else "#fbbf24"
-            sev_bg = "rgba(168, 85, 247, 0.22)" if r["spell_len"] > 30 else "rgba(245, 158, 11, 0.20)"
-            sev_icon = "🔥" if r["spell_len"] > 30 else "⚠️"
-            table_rows.append(
-                f"<tr style='background:{sev_bg};border-top:2px solid {sev_color};border-bottom:1px solid {sev_color};'>"
-                f"<td colspan='6' style='padding:6px 8px;color:{sev_color};font-weight:bold;font-size:11px;'>"
-                f"{sev_icon} STREFA BEZ 2/2 (&gt;{drought_threshold}): <b>{r['spell_len']} losowań</b> "
-                f"(od #{r['spell_start_id']} [{r['spell_start_time']}] do #{r['spell_end_id']} [{r['spell_end_time']}])"
-                f"</td></tr>"
-            )
-
-        if is_hit2:
-            tr_style = "background:rgba(255, 46, 46, 0.28); border-left:4px solid #ff2e2e; border-bottom:1px solid #5c1f1f;"
-            res_badge = "<span style='display:inline-block;padding:2px 7px;border-radius:10px;background:#ff2e2e;color:#fff;font-weight:800;font-size:11px;'>2/2</span>"
-            gap_cell = "<span style='color:#ff9999;font-weight:bold;'>TRAF!</span>"
-            nums_style = "color:#ffffff;font-weight:800;"
-        elif r["miss_counter"] > 30:
-            tr_style = "background:rgba(168, 85, 247, 0.16); border-left:4px solid #a855f7; border-bottom:1px solid #2b233a;"
-            res_badge = f"<span style='color:#d8b4fe;font-weight:bold;'>{r['Wynik']}</span>"
-            gap_cell = f"<span style='color:#c084fc;font-weight:800;'>🔥 {r['miss_counter']}</span>"
-            nums_style = "color:#e9d5ff;"
-        elif is_over15:
-            tr_style = "background:rgba(245, 158, 11, 0.15); border-left:4px solid #f59e0b; border-bottom:1px solid #382e1c;"
-            res_badge = f"<span style='color:#fcd34d;font-weight:bold;'>{r['Wynik']}</span>"
-            gap_cell = f"<span style='color:#fbbf24;font-weight:800;'>⚠️ {r['miss_counter']}</span>"
-            nums_style = "color:#fef3c7;"
-        elif is_in_drought:
-            tr_style = "background:rgba(245, 158, 11, 0.05); border-left:4px solid rgba(245, 158, 11, 0.45); border-bottom:1px solid #242834;"
-            res_badge = f"<span style='color:#94a3b8;'>{r['Wynik']}</span>"
-            gap_cell = f"<span style='color:#94a3b8;'>{r['miss_counter']}</span>"
-            nums_style = "color:#cbd5e1;"
+    slice_rows = list(reversed(enriched[-show_count:]))
+    rows_html = []
+    for r in slice_rows:
+        h = r["raw_hits"]
+        mc = r["miss_c"]
+        if h == n_pick:
+            tr_bg = "background:rgba(255,46,46,0.26);border-left:4px solid #ff2e2e;"
+            badge = f"<span style='background:#ff2e2e;color:#fff;padding:2px 6px;border-radius:8px;font-weight:800;'>{h}/{n_pick}</span>"
+            gap_td = "<span style='color:#ff9999;font-weight:bold;'>TRAF!</span>"
+        elif n_pick == 3 and h == 2:
+            tr_bg = "background:rgba(0,170,255,0.16);border-left:4px solid #00aaff;"
+            badge = "<span style='background:#0088cc;color:#fff;padding:2px 6px;border-radius:8px;font-weight:700;'>2/3</span>"
+            gap_td = f"<span style='color:#93c5fd;'>{mc}</span>"
+        elif mc > drought_thr:
+            tr_bg = "background:rgba(245,158,11,0.14);border-left:4px solid #f59e0b;"
+            badge = f"<span style='color:#fcd34d;font-weight:bold;'>{h}/{n_pick}</span>"
+            gap_td = f"<span style='color:#fbbf24;font-weight:800;'>⚠️ {mc}</span>"
         else:
-            tr_style = "background:#0e1117; border-left:4px solid transparent; border-bottom:1px solid #1f2430;"
-            res_badge = f"<span style='color:#9ca3af;'>{r['Wynik']}</span>"
-            gap_cell = f"<span style='color:#6b7280;'>{r['miss_counter']}</span>"
-            nums_style = "color:#cbd5e1;"
+            tr_bg = "background:#0e1117;border-left:4px solid transparent;"
+            badge = f"<span style='color:#9ca3af;'>{h}/{n_pick}</span>"
+            gap_td = f"<span style='color:#6b7280;'>{mc}</span>"
 
-        table_rows.append(
-            f"<tr style='{tr_style}'>"
-            f"<td style='padding:5px 6px;color:#e5e7eb;font-weight:600;white-space:nowrap;'>{r['Nr źródłowy']}</td>"
-            f"<td style='padding:5px 5px;color:#9ca3af;white-space:nowrap;'>{r['Czas']}</td>"
-            f"<td style='padding:5px 5px;color:#60a5fa;white-space:nowrap;'>{r['Pozycje']}</td>"
-            f"<td style='padding:5px 5px;white-space:nowrap;{nums_style}'>{r['Wybrane 2']}</td>"
-            f"<td style='padding:5px 5px;text-align:center;white-space:nowrap;'>{res_badge}</td>"
-            f"<td style='padding:5px 6px;text-align:right;white-space:nowrap;'>{gap_cell}</td>"
+        fb_mark = " ➕" if r["used_fb"] else ""
+        rows_html.append(
+            f"<tr style='{tr_bg}border-bottom:1px solid #1f2430;'>"
+            f"<td style='padding:5px 6px;color:#e5e7eb;white-space:nowrap;font-weight:600;'>{r['Nr']}</td>"
+            f"<td style='padding:5px 4px;color:#9ca3af;white-space:nowrap;'>{r['Czas']}</td>"
+            f"<td style='padding:5px 4px;color:#60a5fa;white-space:nowrap;'>{r['Zakres']}</td>"
+            f"<td style='padding:5px 5px;color:#fff;white-space:nowrap;font-weight:700;'>{r['Typy']}{fb_mark}</td>"
+            f"<td style='padding:5px 5px;text-align:center;white-space:nowrap;'>{badge}</td>"
+            f"<td style='padding:5px 6px;text-align:right;white-space:nowrap;'>{gap_td}</td>"
             f"</tr>"
         )
 
-    html = f"""
+    return f"""
     <!DOCTYPE html><html><head><meta charset="utf-8"><style>
-    body{{margin:0;padding:0;background:#0e1117;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:11px;}}
-    .dna-box{{background:#131722;border:1px solid #2d3342;border-radius:8px;padding:8px;margin-bottom:8px;}}
-    .dna-legend{{display:flex;flex-wrap:wrap;gap:10px;font-size:10px;color:#cbd5e1;margin-bottom:6px;}}
-    .dot{{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle;}}
-    .dna-strip{{line-height:10px;word-break:break-all;}}
-    .tbl-wrap{{max-height:560px;overflow-y:auto;overflow-x:auto;border:1px solid #2d3342;border-radius:8px;}}
+    body{{margin:0;background:#0e1117;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:11px;}}
+    .wrap{{max-height:460px;overflow:auto;border:1px solid #2d3342;border-radius:8px;}}
     table{{width:100%;border-collapse:collapse;}}
     thead{{position:sticky;top:0;background:#161b26;z-index:10;border-bottom:2px solid #334155;}}
-    th{{padding:7px 5px;text-align:left;color:#93c5fd;font-size:11px;white-space:nowrap;}}
-    </style></head><body>
-    <div class="dna-box">
-      <div class="dna-legend">
-        <span><i class="dot" style="background:#ff2e2e;"></i><b>2/2 (Czerwony)</b></span>
-        <span><i class="dot" style="background:#f59e0b;"></i><b>Susza &gt;{drought_threshold} (Pomarańczowy)</b></span>
-        <span><i class="dot" style="background:#a855f7;"></i><b>Susza &gt;30 (Fioletowy)</b></span>
-        <span><i class="dot" style="background:#334155;"></i>1/2 (1–{drought_threshold})</span>
-        <span><i class="dot" style="background:#1e2430;"></i>0/2 (1–{drought_threshold})</span>
-      </div>
-      <div class="dna-strip">{''.join(dna_cells)}</div>
-    </div>
-    <div class="tbl-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Nr</th>
-            <th>Czas</th>
-            <th>Poz.</th>
-            <th>Typy</th>
-            <th style="text-align:center;">Wynik</th>
-            <th style="text-align:right;">Odst. 2/2</th>
-          </tr>
-        </thead>
-        <tbody>{''.join(table_rows)}</tbody>
-      </table>
-    </div>
-    </body></html>
+    th{{padding:6px 5px;text-align:left;color:#93c5fd;font-size:11px;white-space:nowrap;}}
+    </style></head><body><div class="wrap"><table><thead><tr>
+    <th>Nr</th><th>Czas</th><th>Zakres</th><th>Typy (➕=dod.)</th>
+    <th style="text-align:center;">Wynik</th><th style="text-align:right;">Odst. {n_pick}/{n_pick}</th>
+    </tr></thead><tbody>{''.join(rows_html)}</tbody></table></div></body></html>
     """
-    return html
+
+
+def build_recent_draws_html(df_slice):
+    win_valid = compute_valid_transitions(df_slice)
+    total_rows = len(df_slice)
+    hdr = "".join([
+        f"<th style='padding:5px 2px;text-align:center;color:#4da6ff;font-size:11px;border-right:1px solid #2a2e39;'>{i}</th>"
+        for i in range(1, 21)
+    ])
+    rows = []
+    for idx in range(total_rows - 1, -1, -1):
+        row = df_slice.iloc[idx]
+        nxt_set = df_slice.iloc[idx + 1]["numbers_set"] if (idx + 1 < total_rows and win_valid[idx]) else set()
+        prv_set = df_slice.iloc[idx - 1]["numbers_set"] if (idx - 1 >= 0 and win_valid[idx - 1]) else set()
+        cells = []
+        for n in row["numbers_list"]:
+            is_s = n in nxt_set
+            is_h = n in prv_set
+            if is_s and is_h:
+                c = (
+                    f"<span style='display:inline-flex;align-items:center;justify-content:center;width:25px;height:25px;"
+                    f"border:2px solid #fff;border-radius:4px;box-sizing:border-box;'>"
+                    f"<span style='display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;"
+                    f"border:2px solid #ff3333;border-radius:50%;background:rgba(255,51,51,0.3);color:#ff5555;font-weight:bold;font-size:10px;'>{n:02d}</span></span>"
+                )
+            elif is_s:
+                c = f"<span style='display:inline-flex;align-items:center;justify-content:center;width:25px;height:25px;border:2px solid #fff;border-radius:4px;background:rgba(255,255,255,0.08);color:#fff;font-weight:bold;font-size:10px;'>{n:02d}</span>"
+            elif is_h:
+                c = f"<span style='display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border:2px solid #ff3333;border-radius:50%;background:rgba(255,51,51,0.25);color:#ff5555;font-weight:bold;font-size:10px;'>{n:02d}</span>"
+            else:
+                c = f"<span style='color:#a8b0c0;font-size:10px;'>{n:02d}</span>"
+            cells.append(f"<td style='padding:3px 2px;text-align:center;border-right:1px solid #232731;'>{c}</td>")
+        rows.append(
+            f"<tr style='border-bottom:1px solid #262a34;'>"
+            f"<td style='padding:5px;color:#fff;font-weight:bold;white-space:nowrap;font-size:11px;'>{row['draw_id']}</td>"
+            f"<td style='padding:5px;color:#9da3af;white-space:nowrap;font-size:11px;'>{row['draw_time']}</td>"
+            f"{''.join(cells)}</tr>"
+        )
+    return f"""
+    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
+    body{{margin:0;background:#0e1117;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}}
+    .wrap{{max-height:500px;overflow:auto;border:1px solid #333945;border-radius:8px;}}
+    table{{width:100%;border-collapse:collapse;}}
+    thead{{position:sticky;top:0;background:#161922;z-index:10;border-bottom:2px solid #334155;}}
+    th{{padding:6px 4px;text-align:left;color:#e6e6e6;font-size:11px;}}
+    </style></head><body><div class="wrap"><table><thead><tr>
+    <th style="width:70px;">Nr</th><th style="width:46px;">Czas</th>{hdr}
+    </tr></thead><tbody>{''.join(rows)}</tbody></table></div></body></html>
+    """
 
 
 # =====================================================================
-# INTERFEJS GŁÓWNY
+# INTERFEJS APLIKACJI
 # =====================================================================
-df, status_msg = fetch_keno_full_history(target_draws=1650)
-
-col_h1, col_h2 = st.columns([3.2, 1])
-with col_h1:
-    st.title("🎯 Panel Keno v3 (Zakresy 2–20 + Diagnostyka >15)")
-with col_h2:
+col_t, col_r = st.columns([3.5, 1])
+with col_t:
+    st.title("🎯 Algorytm Keno: 2 i 3 liczby (Zakresy 3–25)")
+with col_r:
     st.write("")
     if st.button("🔄 Odśwież", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
+df, status_msg = fetch_keno_history(target_draws=1750)
 if df.empty:
     st.error(status_msg)
     st.stop()
 
 last_draw = df.iloc[-1]
-numbers_str_last = ", ".join(f"{n:02d}" for n in last_draw["numbers_list"])
 night_active, now_pl_str = is_night_break_active(last_draw["draw_time"])
-
-st.caption(f"{status_msg} | Czas PL: **{now_pl_str}**")
-st.info(f"Ostatnie: **#{last_draw['draw_id']}** ({last_draw['draw_time']}) | **{numbers_str_last}**")
+st.caption(f"{status_msg} | Czas PL: **{now_pl_str}** | Przerwa nocna: **23:54 – 06:34**")
+st.info(
+    f"Ostatnie losowanie: **#{last_draw['draw_id']}** ({last_draw['draw_time']}) | "
+    f"Liczby: **{', '.join(f'{n:02d}' for n in last_draw['numbers_list'])}**"
+)
 
 if night_active:
-    st.warning("🌙 **Przerwa nocna (23:54 – 06:30).** Po 23:54 nie ma losowań aż do 06:30 — przejścia nocne są wykluczone.")
+    st.warning(
+        "🌙 **Trwa przerwa nocna Keno (23:54 – 06:34).** "
+        "Pierwsze poranne losowanie odbędzie się o **06:34**. "
+        "Przejścia nocne są automatycznie pomijane w obliczeniach i statystykach."
+    )
 
-engine = run_v3_algorithm(df, history_limit=1500, min_w=2, max_w=20, recent_window=150)
-if engine is None:
-    st.error("Za mało ciągłych losowań do uruchomienia analizy.")
+ctrl1, ctrl2, ctrl3 = st.columns([1.1, 1.3, 1.3])
+with ctrl1:
+    history_limit = st.radio(
+        "Liczba losowań w historii:",
+        options=[1500, 300, 150],
+        index=0,
+        horizontal=True,
+    )
+with ctrl2:
+    obj_label = st.selectbox(
+        "Cel automatycznego doboru zakresu:",
+        options=[
+            "Najczęstsze trafienia (zbalansowany)",
+            "Maksimum trafień pełnych (2/2 i 3/3)",
+            "Maksimum dowolnego trafienia (min. 1/2, min. 2/3)",
+        ],
+        index=0,
+    )
+    obj_map = {
+        "Najczęstsze trafienia (zbalansowany)": "balanced",
+        "Maksimum trafień pełnych (2/2 i 3/3)": "full",
+        "Maksimum dowolnego trafienia (min. 1/2, min. 2/3)": "frequent",
+    }
+    objective = obj_map[obj_label]
+with ctrl3:
+    strict_label = st.selectbox(
+        "Kiedy uruchamiać metodę dodatkowej liczby:",
+        options=[
+            "Standardowo (ponad losowość +0,9σ)",
+            "Ściśle (+0,9σ i trafienie w ost. 2 los.)",
+            "Łagodnie (tylko przy braku powtórek ≥1)",
+        ],
+        index=0,
+    )
+    strict_map = {
+        "Standardowo (ponad losowość +0,9σ)": "standard",
+        "Ściśle (+0,9σ i trafienie w ost. 2 los.)": "strict",
+        "Łagodnie (tylko przy braku powtórek ≥1)": "lenient",
+    }
+    strictness = strict_map[strict_label]
+
+fb_choice_label = st.selectbox(
+    "Metoda doboru dodatkowej 1 liczby (gdy brak układu powtórzeń):",
+    options=["AUTO (Najlepsza na wybranej historii)"] + [FALLBACK_NAMES[k] for k in FALLBACK_KEYS],
+    index=0,
+)
+if fb_choice_label.startswith("AUTO"):
+    fb_override = "AUTO"
+else:
+    fb_override = [k for k, v in FALLBACK_NAMES.items() if v == fb_choice_label][0]
+
+eng = run_full_engine(
+    df,
+    history_limit=history_limit,
+    objective=objective,
+    strictness=strictness,
+    fb_override=fb_override,
+)
+
+if eng is None:
+    st.error("Za mało ciągłych losowań do przeliczenia zakresów 3–25.")
     st.stop()
 
-df_ranges = engine["df_ranges"]
-df_strats = engine["df_strats"]
-current_picks = engine["current_picks"]
-current_meta = engine["current_meta"]
-strat_names = engine["strat_names"]
+st.caption(
+    f"Przeanalizowano **{eng['num_eval']}** ciągłych przejść (żądano: {history_limit}) | "
+    f"Test Walk-Forward: **{eng['wf_len']}** kroków | "
+    f"Pominięte przerwy nocne (23:54–06:34) / luki: **{eng['excluded_night']}** | "
+    f"Aktywna metoda dodatkowa: **{FALLBACK_NAMES[eng['active_fb']]}**"
+)
 
-tab_algo, tab_diag, tab_tables = st.tabs([
-    "🤖 Algorytm v3 + Tabela 300",
-    "🔬 Diagnostyka przerw >15",
-    "📋 Tabela 1 i Niebieska 🟦",
+tab_picks, tab_ranges, tab_fb, tab_draws = st.tabs([
+    "🎯 Typy 2 i 3 + Statystyki",
+    "📊 Zakresy 3–25",
+    "➕ Dodatkowa 1 liczba",
+    "📋 Ostatnie losowania",
 ])
 
-with tab_algo:
-    st.caption(
-        f"Historia: **{engine['evaluated_n']}** przejść | Walk-Forward: **{engine['wf_len']}** przejść | "
-        f"Pominięte przerwy nocne/luki: **{engine['excluded_night']}**"
-    )
 
-    best_wf_key = df_strats.iloc[0]["key"]
-    mode_options = ["AUTO (Lider testu Walk-Forward)"] + [strat_names[k] for k in strat_names]
-    selected_label = st.selectbox("Silnik typowania 2 liczb:", options=mode_options, index=0)
-
-    active_key = best_wf_key if selected_label.startswith("AUTO") else [k for k, v in strat_names.items() if v == selected_label][0]
-    active_row = df_strats.loc[df_strats["key"] == active_key].iloc[0]
-    pick_1, pick_2, pos_1, pos_2 = current_picks[active_key]
-
-    # --- KARTA Z 2 LICZBAMI + JAWNA DIAGNOSTYKA KAŻDEJ Z 2 POZYCJI ---
-    st.subheader("🔥 2 liczby na kolejne losowanie")
-    st.caption(f"Strategia: **{strat_names[active_key]}**")
-
-    l2_p1 = int(current_meta["last2_hits"][pos_1])
-    l2_p2 = int(current_meta["last2_hits"][pos_2])
-    l5_p1 = int(current_meta["last5_hits"][pos_1])
-    l5_p2 = int(current_meta["last5_hits"][pos_2])
-    in_prev_1 = "powtórka z T-1" if pick_1 in current_meta["prev_set"] else "nowa w T"
-    in_prev_2 = "powtórka z T-1" if pick_2 in current_meta["prev_set"] else "nowa w T"
-
-    c1, c2 = st.columns(2)
-    ball_style = (
+# =====================================================================
+# ZAKŁADKA 1: TYPY 2 I 3 + STATYSTYKI + LOG WALK-FORWARD
+# =====================================================================
+with tab_picks:
+    card_2 = (
         "background: linear-gradient(135deg, #0d253f, #0a4d8c); "
-        "border: 2px solid #00aaff; border-radius: 12px; padding: 12px; "
-        "text-align: center; box-shadow: 0 0 12px rgba(0, 170, 255, 0.3);"
+        "border: 2px solid #00aaff; border-radius: 12px; padding: 12px; text-align: center;"
     )
-    with c1:
-        warn1 = "⚠️ zimna (0/2 ost.)" if l2_p1 == 0 else f"✅ {l2_p1}/2 ost."
-        st.markdown(
-            f"<div style='{ball_style}'>"
-            f"<div style='font-size:11px; color:#9cd3ff;'>LICZBA #1 • Poz. {pos_1+1:02d}</div>"
-            f"<div style='font-size:44px; font-weight:800; color:#ffffff; line-height:1.1;'>{pick_1:02d}</div>"
-            f"<div style='font-size:11px; color:#cbd5e1; margin-top:4px;'>Ost. 5: {l5_p1}/5 | {warn1} | {in_prev_1}</div>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
-    with c2:
-        warn2 = "⚠️ zimna (0/2 ost.)" if l2_p2 == 0 else f"✅ {l2_p2}/2 ost."
-        st.markdown(
-            f"<div style='{ball_style}'>"
-            f"<div style='font-size:11px; color:#9cd3ff;'>LICZBA #2 • Poz. {pos_2+1:02d}</div>"
-            f"<div style='font-size:44px; font-weight:800; color:#ffffff; line-height:1.1;'>{pick_2:02d}</div>"
-            f"<div style='font-size:11px; color:#cbd5e1; margin-top:4px;'>Ost. 5: {l5_p2}/5 | {warn2} | {in_prev_2}</div>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
-
-    mc1, mc2 = st.columns(2)
-    mc1.metric(
-        "Realna skuteczność 2/2 (Walk-Forward)",
-        f"{active_row['Pct_2z2']:.2f}% ({int(active_row['Traf_2z2'])}/{int(active_row['N'])})",
-        delta=f"{active_row['Pct_2z2'] - 7.87:+.2f}% vs teoria (7.87%)",
-    )
-    mc2.metric(
-        "Skuteczność min. 1/2 (Walk-Forward)",
-        f"{active_row['Pct_min1z2']:.2f}%",
-        delta=f"{active_row['Pct_min1z2'] - 49.28:+.2f}% vs teoria (49.28%)",
+    card_fb = (
+        "background: linear-gradient(135deg, #3b2407, #6b3f08); "
+        "border: 2px solid #f59e0b; border-radius: 12px; padding: 12px; text-align: center;"
     )
 
-    mg1, mg2 = st.columns(2)
-    mg1.metric(
-        "Aktualny / Średni odstęp (2/2)",
-        f"{int(active_row['Akt_odstep_2z2'])} / {active_row['Sr_odstep_2z2']:.1f} los.",
-        delta=f"Max: {int(active_row['Max_odstep_2z2'])} | Med: {active_row['Med_odstep_2z2']:.1f}",
-        delta_color="off",
-    )
-    mg2.metric(
-        "Aktualny / Średni odstęp (min. 1/2)",
-        f"{int(active_row['Akt_odstep_1z2'])} / {active_row['Sr_odstep_1z2']:.2f} los.",
-        delta=f"Max: {int(active_row['Max_odstep_1z2'])} | Seria: {int(active_row['Seria_min1z2'])}",
-        delta_color="off",
-    )
+    st.subheader(f"🔥 Typ na 2 liczby — auto-zakres: Z{eng['best_W_2']} (próg ≥{eng['thr_2_now']})")
+    cols2 = st.columns(2)
+    for i, (ball, src, is_fb) in enumerate(eng["now_picks_2"]):
+        style = card_fb if is_fb else card_2
+        tag = f"➕ {src}" if is_fb else f"🔁 {src}"
+        with cols2[i]:
+            st.markdown(
+                f"<div style='{style}'>"
+                f"<div style='font-size:11px;color:#e2e8f0;'>LICZBA #{i+1}</div>"
+                f"<div style='font-size:42px;font-weight:800;color:#fff;line-height:1.1;'>{ball:02d}</div>"
+                f"<div style='font-size:11px;color:#cbd5e1;margin-top:4px;'>{tag}</div></div>",
+                unsafe_allow_html=True,
+            )
 
-    # --- PORÓWNANIE 5 STRATEGII (W TYM FILTR WYGASANIA E) ---
-    st.divider()
-    st.subheader("🧪 Porównanie 5 strategii (Walk-Forward)")
-    strat_tbl = df_strats[[
-        "Strategia", "Score", "Pct_2z2", "Pct_min1z2",
-        "Akt_odstep_2z2", "Sr_odstep_2z2", "Max_odstep_2z2"
-    ]].copy()
-    strat_tbl["Typ"] = df_strats["key"].map(lambda k: f"{current_picks[k][0]:02d}, {current_picks[k][1]:02d}")
-    st.dataframe(strat_tbl, hide_index=True, use_container_width=True)
-
-    with st.expander("📊 Ranking zakresów 2–20 (1500 losowań + forma 150)", expanded=False):
-        ranked_ranges = df_ranges.sort_values(by=["Score_Adapt", "Score_1500"], ascending=False).reset_index(drop=True)
-        ranked_ranges.insert(0, "Rank", range(1, len(ranked_ranges) + 1))
-        disp_r = ranked_ranges[[
-            "Rank", "Zakres", "Score_Adapt", "Score_1500", "Pct_2z2", "Pct_min1z2",
-            "Akt_odstep_2z2", "Sr_odstep_2z2", "Max_odstep_2z2", "Liczba_1", "Liczba_2"
-        ]].copy()
-        disp_r["Typ"] = disp_r.apply(lambda r: f"{int(r['Liczba_1']):02d}, {int(r['Liczba_2']):02d}", axis=1)
-        st.dataframe(disp_r.drop(columns=["Liczba_1", "Liczba_2"]), hide_index=True, use_container_width=True, height=420)
-
-    # --- OSTATNIA TABELA: 300 LOSOWAŃ Z PASKIEM DNA, CZERWONYM 2/2 I STREFAMI >15 ---
-    st.divider()
-    st.subheader(f"📜 Ostatnie 300 losowań Walk-Forward — {strat_names[active_key]}")
-    only_hl = st.checkbox("Pokaż tylko trafienia 🔴 2/2 oraz strefy suszy ⚠️ >15", value=False)
-
-    enriched_all = annotate_wf_log_with_droughts(engine["wf_logs"][active_key], threshold=15)
-    html_300 = build_300_history_html(enriched_all, show_count=300, drought_threshold=15, only_highlights=only_hl)
-    components.html(html_300, height=670, scrolling=False)
-
-
-# =====================================================================
-# ZAKŁADKA 2: DIAGNOSTYKA PRZERW >15 (SCHEMAT KENO VS LOSOWOŚĆ)
-# =====================================================================
-with tab_diag:
-    st.subheader("🔬 Weryfikacja przyczyn przerw >15 bez trafień 2/2")
-    st.caption(f"Analiza na pełnym teście Walk-Forward ({engine['wf_len']} przejść) dla: **{strat_names[active_key]}**")
-
-    diag = diagnose_droughts(enriched_all, threshold=15)
-    if diag:
-        d1, d2 = st.columns(2)
-        d1.metric(
-            "Przerwy >15 losowań (Rzeczywistość vs Losowość)",
-            f"{diag['obs_gt15']}/{diag['num_gaps']} ({diag['obs_pct_gt15']:.1f}%)",
-            delta=f"Teoria losowa: {diag['theo_pct_gt15']:.1f}% przerw >15",
-            delta_color="off",
-        )
-        d2.metric(
-            "Przerwy >30 losowań (Rzeczywistość vs Losowość)",
-            f"{diag['obs_gt30']}/{diag['num_gaps']} ({diag['obs_pct_gt30']:.1f}%)",
-            delta=f"Teoria losowa: {diag['theo_pct_gt30']:.1f}% | Max: {diag['max_gap']} los.",
-            delta_color="off",
-        )
-
-        d3, d4 = st.columns(2)
-        d3.metric(
-            "Śr. powtórek Keno (T→T+1) w suszy >15 vs poza",
-            f"{diag['avg_rep_drought']:.2f} vs {diag['avg_rep_outside']:.2f}",
-            delta="Teoria Keno: 5.71 powtórek/losowanie",
-            delta_color="off",
-        )
-        ac_label = "Brak cyklu (niezależne)" if abs(diag["autocorr_lag1"]) < 0.15 else "Sygnał zależności!"
-        d4.metric(
-            "Autokorelacja długości kolejnych przerw (lag-1)",
-            f"{diag['autocorr_lag1']:+.3f}",
-            delta=ac_label,
-            delta_color="off",
-        )
-
-        st.markdown("#### 🕒 Czy susze >15 grupują się o konkretnych godzinach?")
-        if not diag["hour_df"].empty:
-            st.dataframe(diag["hour_df"], hide_index=True, use_container_width=True)
-            st.bar_chart(diag["hour_df"].set_index("Godzina")["% w suszy >15"], use_container_width=True)
-
-
-# =====================================================================
-# ZAKŁADKA 3: TABELA 1 + TABELA NIEBIESKA (Z FILTREM NOCNYM)
-# =====================================================================
-with tab_tables:
-    top_ranges = [2, 3, 4, 5, 8, 10, 11, 14, 15, 20, 25, 30]
-    available_top = [opt for opt in top_ranges if opt <= len(df)] or [len(df)]
-    def_idx = available_top.index(11) if 11 in available_top else 0
-    selected_window = st.radio("Zakres analizy dla Tabeli 1 i Niebieskiej:", options=available_top, index=def_idx, horizontal=True)
-
-    df_window = df.tail(selected_window).copy().reset_index(drop=True)
-    win_valid = compute_valid_transitions(df_window)
-
-    st.subheader(f"📋 1. Tabela Losowań Keno (ostatnie {selected_window})")
-    headers_cols_html = "".join([
-        f"<th style='padding:6px 2px;text-align:center;color:#4da6ff;font-size:11px;width:30px;border-right:1px solid #2a2e39;'>{col_i}</th>"
-        for col_i in range(1, 21)
-    ])
-    table_rows_html = []
-    total_rows = len(df_window)
-    for idx in range(total_rows - 1, -1, -1):
-        row = df_window.iloc[idx]
-        nums = row["numbers_list"]
-        next_set = df_window.iloc[idx + 1]["numbers_set"] if (idx + 1 < total_rows and win_valid[idx]) else set()
-        prev_set = df_window.iloc[idx - 1]["numbers_set"] if (idx - 1 >= 0 and win_valid[idx - 1]) else set()
-        cells_html = []
-        for n in nums:
-            is_source = (n in next_set)
-            is_hit = (n in prev_set)
-            if is_source and is_hit:
-                cell = f"<span style='display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:2px solid #fff;border-radius:4px;box-sizing:border-box;'><span style='display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:2px solid #ff3333;border-radius:50%;background:rgba(255,51,51,0.3);color:#ff5555;font-weight:bold;font-size:11px;'>{n:02d}</span></span>"
-            elif is_source:
-                cell = f"<span style='display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:2px solid #fff;border-radius:4px;background:rgba(255,255,255,0.08);color:#fff;font-weight:bold;font-size:11px;'>{n:02d}</span>"
-            elif is_hit:
-                cell = f"<span style='display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:2px solid #ff3333;border-radius:50%;background:rgba(255,51,51,0.25);color:#ff5555;font-weight:bold;font-size:11px;'>{n:02d}</span>"
-            else:
-                cell = f"<span style='color:#a8b0c0;font-size:11px;'>{n:02d}</span>"
-            cells_html.append(f"<td style='padding:4px 2px;text-align:center;border-right:1px solid #232731;'>{cell}</td>")
-        table_rows_html.append(
-            f"<tr style='border-bottom:1px solid #262a34;'>"
-            f"<td style='padding:6px;font-weight:bold;color:#fff;white-space:nowrap;font-size:11px;'>{row['draw_id']}</td>"
-            f"<td style='padding:6px;color:#9da3af;white-space:nowrap;font-size:11px;'>{row['draw_time']}</td>"
-            f"{''.join(cells_html)}</tr>"
-        )
-    html_t1 = f"""
-    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
-    body{{margin:0;background:#0e1117;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}}
-    .wrap{{max-height:460px;overflow:auto;border:1px solid #333945;border-radius:8px;}}
-    table{{width:100%;border-collapse:collapse;}}
-    thead{{position:sticky;top:0;background:#161922;z-index:10;border-bottom:2px solid #333945;}}
-    th{{padding:6px;text-align:left;color:#e6e6e6;font-size:11px;}}
-    </style></head><body><div class="wrap"><table><thead><tr>
-    <th style="width:72px;">Nr</th><th style="width:50px;">Czas</th>{headers_cols_html}
-    </tr></thead><tbody>{''.join(table_rows_html)}</tbody></table></div></body></html>
-    """
-    components.html(html_t1, height=480, scrolling=False)
+    w2 = eng["wf_stats_2"]
+    r2_best = eng["df_ranges_2"].iloc[0]
+    m2a, m2b, m2c, m2d = st.columns(4)
+    m2a.metric("WF: 2/2", f"{w2['Pct_2z2']:.2f}% ({w2['Traf_2z2']}/{w2['N']})", delta=f"Teoria: {THEO_2_2*100:.2f}%", delta_color="off")
+    m2b.metric("WF: min. 1/2", f"{w2['Pct_min1z2']:.2f}% ({w2['Traf_min1z2']}/{w2['N']})", delta=f"Teoria: {THEO_2_GE1*100:.2f}%", delta_color="off")
+    m2c.metric("Odstęp 2/2 (akt / śr)", f"{w2['Akt_odst_2z2']} / {w2['Sr_odst_2z2']:.1f}", delta=f"Max: {w2['Max_odst_2z2']} | >15: {w2['Susze_gt15']}", delta_color="off")
+    m2d.metric(f"Z{eng['best_W_2']} w historii ({eng['num_eval']})", f"2/2: {r2_best['Pct_2z2']:.2f}%", delta=f"min.1/2: {r2_best['Pct_min1z2']:.2f}%", delta_color="off")
 
     st.divider()
-    st.subheader("🟦 2. Tabela Niebieska (Stos Liderów — bez przejść nocnych)")
-    blue_steps = st.radio("Liczba losowań w Tabeli Niebieskiej:", options=[15, 20, 25, 30], index=0, horizontal=True)
+    st.subheader(f"🔥 Typ na 3 liczby — auto-zakres: Z{eng['best_W_3']} (próg ≥{eng['thr_3_now']})")
+    cols3 = st.columns(3)
+    for i, (ball, src, is_fb) in enumerate(eng["now_picks_3"]):
+        style = card_fb if is_fb else card_2
+        tag = f"➕ {src}" if is_fb else f"🔁 {src}"
+        with cols3[i]:
+            st.markdown(
+                f"<div style='{style}'>"
+                f"<div style='font-size:11px;color:#e2e8f0;'>LICZBA #{i+1}</div>"
+                f"<div style='font-size:38px;font-weight:800;color:#fff;line-height:1.1;'>{ball:02d}</div>"
+                f"<div style='font-size:11px;color:#cbd5e1;margin-top:4px;'>{tag}</div></div>",
+                unsafe_allow_html=True,
+            )
 
-    all_valid = compute_valid_transitions(df)
-    all_sets = df["numbers_set"].tolist()
-    all_lists = df["numbers_list"].tolist()
-    all_ids = df["draw_id"].tolist()
-    all_times = df["draw_time"].tolist()
-    total_n = len(df)
+    w3 = eng["wf_stats_3"]
+    r3_best = eng["df_ranges_3"].iloc[0]
+    m3a, m3b, m3c, m3d = st.columns(4)
+    m3a.metric("WF: 3/3", f"{w3['Pct_3z3']:.2f}% ({w3['Traf_3z3']}/{w3['N']})", delta=f"Teoria: {THEO_3_3*100:.2f}%", delta_color="off")
+    m3b.metric("WF: min. 2/3", f"{w3['Pct_min2z3']:.2f}% ({w3['Traf_min2z3']}/{w3['N']})", delta=f"Teoria: {THEO_3_GE2*100:.2f}%", delta_color="off")
+    m3c.metric("WF: min. 1/3", f"{w3['Pct_min1z3']:.2f}% ({w3['Traf_min1z3']}/{w3['N']})", delta=f"Teoria: {THEO_3_GE1*100:.2f}%", delta_color="off")
+    m3d.metric("Odstęp min.2/3 (akt/śr)", f"{w3['Akt_odst_min2z3']} / {w3['Sr_odst_min2z3']:.1f}", delta=f"Max: {w3['Max_odst_min2z3']} | Z{eng['best_W_3']}: {r3_best['Pct_min2z3']:.2f}%", delta_color="off")
 
-    valid_k = np.where(all_valid)[0]
-    V_pref = np.concatenate([[0], np.cumsum(all_valid.astype(np.int32))])
-    H_v = np.zeros((len(valid_k), 20), dtype=np.int32)
-    for vi, k in enumerate(valid_k):
-        ns = all_sets[k + 1]
-        rl = all_lists[k]
-        for p in range(20):
-            if rl[p] in ns:
-                H_v[vi, p] = 1
-    P_v = np.vstack([np.zeros((1, 20), dtype=np.int32), np.cumsum(H_v, axis=0)])
+    st.info(
+        f"➕ **Zapasowa 1 liczba (gdy brak układu powtórzeń):** **{eng['standby_extra_ball']:02d}** "
+        f"(wybrana metodą **{FALLBACK_NAMES[eng['active_fb']]}**, nie powtarza liczb z typu na 2)."
+    )
 
-    start_blue = max(selected_window, total_n - 1 - blue_steps)
-    win_steps = max(1, selected_window - 1)
-    pos_idx = np.arange(20)
+    st.divider()
+    log_mode = st.radio("Podgląd historii trafień Walk-Forward:", options=["2 liczby (ostatnie 150)", "3 liczby (ostatnie 150)"], horizontal=True)
+    if log_mode.startswith("2"):
+        components.html(build_wf_table_html(eng["wf_log_2"], n_pick=2, show_count=150), height=480, scrolling=False)
+    else:
+        components.html(build_wf_table_html(eng["wf_log_3"], n_pick=3, show_count=150), height=480, scrolling=False)
 
-    headers_blue = "".join([
-        f"<th style='padding:6px 2px;text-align:center;color:#4da6ff;font-size:11px;width:40px;border-right:1px solid #2a2e39;'>M.{i}</th>"
-        for i in range(1, 21)
-    ])
 
-    blue_rows = []
-    for t in range(total_n - 1, start_blue - 1, -1):
-        v_pos = int(V_pref[t])
-        if v_pos < win_steps:
-            continue
-        wh = P_v[v_pos] - P_v[v_pos - win_steps]
-        order = np.lexsort((pos_idx, -wh))
-        is_latest = (t == total_n - 1)
-        is_valid_next = (not is_latest) and bool(all_valid[t])
-        nxt_set = all_sets[t + 1] if is_valid_next else set()
+# =====================================================================
+# ZAKŁADKA 2: RANKING WSZYSTKICH 13 ZAKRESÓW (3..25)
+# =====================================================================
+with tab_ranges:
+    st.subheader(f"📊 Ranking zakresów 3–25 dla 2 liczb (historia: {eng['num_eval']} przejść)")
+    cols_r2 = [
+        "Rank", "Zakres", "Próg powt.", "Score",
+        "Traf_2z2", "Pct_2z2", "Traf_min1z2", "Pct_min1z2", "Pudla_0z2",
+        "Pct_liczb", "Akt_odst_2z2", "Sr_odst_2z2", "Max_odst_2z2", "Susze_gt15", "% z dodatkową",
+    ]
+    st.dataframe(eng["df_ranges_2"][cols_r2], hide_index=True, use_container_width=True, height=490)
+    st.bar_chart(eng["df_ranges_2"].sort_values("Zakres").set_index("Zakres")["Score"], use_container_width=True)
 
-        row_hits = 0
-        cells = []
-        for p in order:
-            ball = int(all_lists[t][p])
-            ptag = f"<span style='font-size:8px;color:#7c8698;display:block;line-height:9px;'>P{p+1:02d}</span>"
-            if is_latest:
-                c_html = f"<div style='display:flex;flex-direction:column;align-items:center;'><span style='color:#ffd166;font-weight:bold;font-size:11px;'>{ball:02d}</span>{ptag}</div>"
-            elif is_valid_next and ball in nxt_set:
-                row_hits += 1
-                c_html = (
-                    f"<div style='display:inline-flex;flex-direction:column;align-items:center;justify-content:center;"
-                    f"width:34px;height:28px;border:2px solid #00aaff;border-radius:4px;background:rgba(0,170,255,0.35);"
-                    f"color:#fff;font-weight:bold;font-size:11px;box-sizing:border-box;'>"
-                    f"<span style='line-height:11px;'>{ball:02d}</span>{ptag}</div>"
-                )
-            else:
-                c_html = f"<div style='display:flex;flex-direction:column;align-items:center;'><span style='color:#a8b0c0;font-size:11px;'>{ball:02d}</span>{ptag}</div>"
-            cells.append(f"<td style='padding:3px 1px;text-align:center;border-right:1px solid #232731;'>{c_html}</td>")
+    st.divider()
+    st.subheader(f"📊 Ranking zakresów 3–25 dla 3 liczb (historia: {eng['num_eval']} przejść)")
+    cols_r3 = [
+        "Rank", "Zakres", "Próg powt.", "Score",
+        "Traf_3z3", "Pct_3z3", "Traf_2z3", "Pct_min2z3", "Traf_min1z3", "Pct_min1z3", "Pudla_0z3",
+        "Pct_liczb", "Akt_odst_3z3", "Sr_odst_3z3", "Akt_odst_min2z3", "Sr_odst_min2z3", "% z dodatkową",
+    ]
+    st.dataframe(eng["df_ranges_3"][cols_r3], hide_index=True, use_container_width=True, height=490)
+    st.bar_chart(eng["df_ranges_3"].sort_values("Zakres").set_index("Zakres")["Score"], use_container_width=True)
 
-        if is_latest:
-            sum_td = "<td style='padding:4px 6px;text-align:center;font-weight:bold;font-size:11px;color:#ffd166;border-left:2px solid #333945;'>⏳</td>"
-        elif not is_valid_next:
-            sum_td = "<td style='padding:4px 6px;text-align:center;font-size:11px;color:#888;border-left:2px solid #333945;'>🌙</td>"
-        else:
-            sum_td = f"<td style='padding:4px 6px;text-align:center;font-weight:bold;font-size:12px;color:#00aaff;border-left:2px solid #333945;'>{row_hits}</td>"
 
-        blue_rows.append(
-            f"<tr style='border-bottom:1px solid #262a34;'>"
-            f"<td style='padding:6px;font-weight:bold;color:#fff;white-space:nowrap;font-size:11px;'>{all_ids[t]}</td>"
-            f"<td style='padding:6px;color:#9da3af;white-space:nowrap;font-size:11px;'>{all_times[t]}</td>"
-            f"{''.join(cells)}{sum_td}</tr>"
-        )
+# =====================================================================
+# ZAKŁADKA 3: PORÓWNANIE 6 METOD DOBORU DODATKOWEJ 1 LICZBY
+# =====================================================================
+with tab_fb:
+    st.subheader("➕ Porównanie 6 metod doboru dodatkowej 1 liczby")
+    st.caption(
+        f"Testowane przyczynowo na ostatnich **{eng['num_eval']}** ciągłych przejściach. "
+        f"Wartość teoretyczna dla 1 losowej liczby w Keno: **28,57%** (20/70)."
+    )
+    st.dataframe(
+        eng["df_fb"].drop(columns=["key"]),
+        hide_index=True,
+        use_container_width=True,
+    )
+    st.bar_chart(eng["df_fb"].set_index("Metoda")["Skuteczność %"], use_container_width=True)
+    st.success(
+        f"Najwyższą skuteczność w wybranym oknie **{eng['num_eval']}** losowań osiągnęła metoda: "
+        f"**{FALLBACK_NAMES[eng['best_fb_auto']]}** (**{eng['df_fb'].iloc[0]['Skuteczność %']:.2f}%**). "
+        f"W trybie `AUTO` skrypt automatycznie używa właśnie jej."
+    )
 
-    html_blue = f"""
-    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
-    body{{margin:0;background:#0e1117;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}}
-    .wrap{{max-height:480px;overflow:auto;border:1px solid #333945;border-radius:8px;}}
-    table{{width:100%;border-collapse:collapse;}}
-    thead{{position:sticky;top:0;background:#161922;z-index:10;border-bottom:2px solid #333945;}}
-    th{{padding:6px 4px;text-align:left;color:#e6e6e6;font-size:11px;}}
-    </style></head><body><div class="wrap"><table><thead><tr>
-    <th style="width:70px;">Nr</th><th style="width:48px;">Czas</th>{headers_blue}
-    <th style="width:48px;text-align:center;color:#00aaff;">🟦</th>
-    </tr></thead><tbody>{''.join(blue_rows)}</tbody></table></div></body></html>
-    """
-    components.html(html_blue, height=500, scrolling=False)
+
+# =====================================================================
+# ZAKŁADKA 4: OSTATNIE 25 LOSOWAŃ (PODGLĄD POWTÓRZEŃ)
+# =====================================================================
+with tab_draws:
+    st.subheader("📋 Ostatnie 25 losowań Keno (powtórki T→T+1)")
+    st.caption("⬜ Kwadrat: trafienie w T+1 | 🔴 Kółko: trafienie z T-1 (przerwy nocne 23:54–06:34 pominięte)")
+    components.html(build_recent_draws_html(df.tail(25).reset_index(drop=True)), height=520, scrolling=False)
