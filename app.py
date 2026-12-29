@@ -887,6 +887,9 @@ def render_heatmap_and_mobile_table(
     is_meta = bool(w_data.get("is_meta", False))
     w_label = f"META ({w_data['meta_lookback']}g)" if is_meta else f"Z{w_data['window']}"
 
+    if track_mode not in ("p12", "p13", "p23", "triple"):
+        track_mode = "p12"
+        
     is_triple_mode = (track_mode == "triple")
     active_thresh = threshold_triple if is_triple_mode else threshold_pair
 
