@@ -1,10 +1,3 @@
-Ini, TOML
-[theme]
-base = "dark"
-primaryColor = "#00aaff"
-backgroundColor = "#0e1117"
-secondaryBackgroundColor = "#161922"
-textColor = "#e6edf3"
 
 import streamlit as st
 import streamlit.components.v1 as components
