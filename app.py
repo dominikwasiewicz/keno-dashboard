@@ -9,12 +9,12 @@ import re
 import datetime
 
 st.set_page_config(
-    page_title="Panel Analityczny Keno 1500 — Pary #1+#2 / #1+#3 / #2+#3 i Zakresy",
+    page_title="Panel Analityczny Keno 1500 — Co-occurrence, Ciągi, 4L i Bilans",
     layout="wide",
 )
 
 # =====================================================================
-# STAŁE I FUNKCJE POMOCNICZE (CZAS, PRZERWA NOCNA 23:54 -> 06:30)
+# STAŁE, PRAWDOPODOBIEŃSTWA I TABELA WYGRANYCH KENO PL (STAWKA 2 ZŁ)
 # =====================================================================
 TEST_WINDOWS = [3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25]
 
@@ -24,14 +24,25 @@ PAIR_META = {
     "p23": {"label": "#2+#3", "idx": (1, 2), "header_dots": "○1 ●2 ●3"},
 }
 
+# Standardowe mnożniki wygranych Keno (Totalizator Sportowy, względem stawki bazowej 2 zł)
+# Dla stawki S zł: wygrana = S * (kwota_bazowa / 2.0)
+KENO_PAYOUT_MULT_2 = {2: 7.0}                           # 2/2 -> 14 zł przy stawce 2 zł
+KENO_PAYOUT_MULT_3 = {2: 2.0, 3: 9.0}                   # 2/3 -> 4 zł, 3/3 -> 18 zł
+KENO_PAYOUT_MULT_4 = {2: 1.0, 3: 2.0, 4: 30.0}          # 2/4 -> 2 zł, 3/4 -> 4 zł, 4/4 -> 60 zł
+
 # Dokładne prawdopodobieństwa losowe Keno (20 z 70)
 PROB_2_2_T1 = (20 / 70) * (19 / 69) * 100.0                                  # ~7.87%
 PROB_3_3_T1 = (20 / 70) * (19 / 69) * (18 / 68) * 100.0                      # ~2.08%
 PROB_2PLUS_T1 = (
     (3 * 20 * 19 * 50 + 20 * 19 * 18) / (70 * 69 * 68)
 ) * 100.0                                                                    # ~19.44%
+PROB_0_4_T1 = (50 * 49 * 48 * 47) / (70 * 69 * 68 * 67) * 100.0
+PROB_1_4_T1 = (4 * 20 * 50 * 49 * 48) / (70 * 69 * 68 * 67) * 100.0
+PROB_2PLUS4_T1 = 100.0 - PROB_0_4_T1 - PROB_1_4_T1                           # ~32.13%
+
 PROB_2_2_T2 = (1.0 - (1.0 - PROB_2_2_T1 / 100.0) ** 2) * 100.0               # ~15.12%
 PROB_3_3_T2 = (1.0 - (1.0 - PROB_3_3_T1 / 100.0) ** 2) * 100.0               # ~4.12%
+PROB_2PLUS4_T2 = (1.0 - (1.0 - PROB_2PLUS4_T1 / 100.0) ** 2) * 100.0         # ~53.94%
 PROB_UNION_2_2_T2 = (
     1.0 - 2.0 * (50 / 70) ** 2 + ((50 / 70) * (49 / 69)) ** 2
 ) * 100.0                                                                    # ~23.69%
@@ -40,8 +51,10 @@ PROB_UNION_2_2_T2 = (
 EXP_MISS_2_2_T1 = (100.0 - PROB_2_2_T1) / PROB_2_2_T1                        # ~11.7
 EXP_MISS_3_3_T1 = (100.0 - PROB_3_3_T1) / PROB_3_3_T1                        # ~47.0
 EXP_MISS_2PLUS_T1 = (100.0 - PROB_2PLUS_T1) / PROB_2PLUS_T1                  # ~4.1
+EXP_MISS_2PLUS4_T1 = (100.0 - PROB_2PLUS4_T1) / PROB_2PLUS4_T1               # ~2.1
 EXP_MISS_2_2_T2 = (100.0 - PROB_2_2_T2) / PROB_2_2_T2                        # ~5.6
 EXP_MISS_3_3_T2 = (100.0 - PROB_3_3_T2) / PROB_3_3_T2                        # ~23.3
+EXP_MISS_2PLUS4_T2 = (100.0 - PROB_2PLUS4_T2) / PROB_2PLUS4_T2               # ~0.9
 
 SESSION_START_MIN = 6 * 60 + 30   # 06:30
 SESSION_END_MIN = 23 * 60 + 54    # 23:54
@@ -143,6 +156,10 @@ def fmt_opt(val) -> str:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return "-"
     return f"{val:.1f}" if isinstance(val, float) else str(val)
+
+
+def payout_for_hits(hits: int, mult_table: dict, stake: float) -> float:
+    return stake * mult_table.get(hits, 0.0)
 
 
 # =====================================================================
@@ -257,13 +274,14 @@ def fetch_keno_full_history(target_draws: int = 1500):
 
 
 # =====================================================================
-# SILNIK ALGORYTMU (Z PRZEŁĄCZNIKIEM TIE-BREAKERA + PARY + META)
+# SILNIK ALGORYTMU (CO-OCCURRENCE + CIĄGI T-1∩T + HYBRYDA + POZYCJE + HOT)
 # =====================================================================
 def precompute_matrices(df: pd.DataFrame, respect_night_break: bool):
     n = len(df)
     pos_matrix = np.zeros((n, 20), dtype=np.int16)
     num_present = np.zeros((n, 71), dtype=np.int16)
     pos_hit_next = np.zeros((n, 20), dtype=np.int16)
+    streak_mat = np.zeros((n, 71), dtype=np.int16)
 
     sessions = df["session_id"].to_numpy()
     sets_list = df["numbers_set"].tolist()
@@ -273,6 +291,15 @@ def precompute_matrices(df: pd.DataFrame, respect_night_break: bool):
         nums = lists_list[i]
         pos_matrix[i, :] = nums
         num_present[i, nums] = 1
+
+        same_prev = (i > 0) and ((not respect_night_break) or (sessions[i] == sessions[i - 1]))
+        if same_prev:
+            for num in nums:
+                streak_mat[i, num] = streak_mat[i - 1, num] + 1
+        else:
+            for num in nums:
+                streak_mat[i, num] = 1
+
         if i + 1 < n:
             if (not respect_night_break) or (sessions[i] == sessions[i + 1]):
                 next_set = sets_list[i + 1]
@@ -288,6 +315,7 @@ def precompute_matrices(df: pd.DataFrame, respect_night_break: bool):
         "pos_matrix": pos_matrix,
         "num_present": num_present,
         "pos_hit_next": pos_hit_next,
+        "streak_mat": streak_mat,
         "prefix_num": prefix_num,
         "prefix_pos_hit": prefix_pos_hit,
         "sessions": sessions,
@@ -311,17 +339,101 @@ def predict_top5_at_step(
     window: int,
     strategy: str,
     data: dict,
-    tiebreak_mode: str = "legacy",
+    tiebreak_mode: str = "unbiased",
 ):
     """
-    tiebreak_mode:
-    - "legacy": klasyczny mergesort bez składnika T-2 (jak we wcześniejszej wersji)
-    - "unbiased": neutralny tie-breaker bez faworyzowania niskich liczb + składnik T-2
+    5 metod typowania wyłącznie na podstawie okna [t - window + 1 .. t]:
+    - "cooc": Pary współwystępujące (Co-occurrence w oknie W spośród 20 liczb z T)
+    - "streak": Ciągi powtórek T-1 ∩ T („kółko w kwadracie”) + częstotliwość w W
+    - "hybrid": Hybryda Pozycje T+1 + Częstotliwość
+    - "pure_pos": Czyste Pozycje T+1
+    - "hot": Najczęstsze liczby (Hot Numbers z puli 1..70)
     """
     start = t - window + 1
     freq_70 = data["prefix_num"][t + 1] - data["prefix_num"][start]
     is_unbiased = (tiebreak_mode == "unbiased")
+    balls_t = data["pos_matrix"][t]
 
+    # --- STRATEGIA 1: PARY WSPÓŁWYSTĘPUJĄCE (CO-OCCURRENCE) ---
+    if strategy == "cooc":
+        X = data["num_present"][start : t + 1][:, balls_t].astype(np.int32)
+        sub = X.T @ X  # (20, 20): liczba wspólnych wystąpień pary (i, j) w oknie W
+        diag_freq = np.diag(sub).astype(np.float64)
+        st_vals = data["streak_mat"][t, balls_t].astype(np.float64)
+        in_prev = (st_vals >= 2).astype(np.float64)
+
+        pair_score = (
+            sub.astype(np.float64) * 1000.0
+            + (diag_freq[:, None] + diag_freq[None, :]) * 15.0
+            + (in_prev[:, None] + in_prev[None, :]) * 12.0
+        )
+        if is_unbiased:
+            jit = deterministic_tie_jitter(balls_t, t)
+            pair_score = pair_score + (jit[:, None] + jit[None, :]) * 0.5
+
+        # Tylko górny trójkąt (i < j), żeby nie wybierać pary (i, i)
+        pair_score[np.tril_indices(20)] = -1e12
+        flat_best = int(np.argmax(pair_score))
+        i_b, j_b = divmod(flat_best, 20)
+
+        # Uporządkowanie #1 i #2 wg indywidualnej siły
+        if (diag_freq[j_b], in_prev[j_b]) > (diag_freq[i_b], in_prev[i_b]):
+            i_b, j_b = j_b, i_b
+
+        # Dobór #3, #4, #5: liczby z T najsilniej współwystępujące z parą (#1, #2)
+        synergy = (sub[:, i_b] + sub[:, j_b]).astype(np.float64)
+        rest_scores = synergy * 100.0 + diag_freq * 12.0 + in_prev * 8.0
+        if is_unbiased:
+            rest_scores = rest_scores + deterministic_tie_jitter(balls_t, t)
+        rest_scores[i_b] = -1e12
+        rest_scores[j_b] = -1e12
+
+        rest_order = np.argsort(-rest_scores, kind="mergesort")[:3]
+        chosen_idx = [i_b, j_b, int(rest_order[0]), int(rest_order[1]), int(rest_order[2])]
+        top5 = [int(balls_t[p]) for p in chosen_idx]
+        details = [
+            {
+                "ball": int(balls_t[p]),
+                "pos": int(p + 1),
+                "cooc_pair": int(sub[i_b, j_b]),
+                "streak": int(st_vals[p]),
+                "freq": int(diag_freq[p]),
+            }
+            for p in chosen_idx
+        ]
+        return top5, details
+
+    # --- STRATEGIA 2: CIĄGI POWTÓREK (T-1 ∩ T — „KÓŁKO W KWADRACIE”) ---
+    if strategy == "streak":
+        st_vals = data["streak_mat"][t, balls_t].astype(np.float64)
+        is_rep = (st_vals >= 2).astype(np.float64)
+        ball_freqs = freq_70[balls_t].astype(np.float64)
+        pos_hits = (data["prefix_pos_hit"][t] - data["prefix_pos_hit"][start]).astype(np.float64)
+
+        scores = (
+            is_rep * 1000.0
+            + st_vals * 120.0
+            + ball_freqs * 20.0
+            + pos_hits * 5.0
+        )
+        if is_unbiased:
+            scores = scores + deterministic_tie_jitter(balls_t, t)
+
+        order = np.argsort(-scores, kind="mergesort")
+        top5 = [int(balls_t[p]) for p in order[:5]]
+        details = [
+            {
+                "ball": int(balls_t[p]),
+                "pos": int(p + 1),
+                "streak": int(st_vals[p]),
+                "freq": int(ball_freqs[p]),
+                "pos_hits": int(pos_hits[p]),
+            }
+            for p in order[:5]
+        ]
+        return top5, details
+
+    # --- STRATEGIA 3: HOT NUMBERS (Z PULI 1..70) ---
     if strategy == "hot":
         in_t = data["num_present"][t]
         in_t_prev = data["num_present"][t - 1] if t >= 1 else np.zeros(71, dtype=np.int16)
@@ -332,19 +444,13 @@ def predict_top5_at_step(
         order = np.argsort(-scores, kind="mergesort")
         top5 = [int(nums[idx]) for idx in order[:5]]
         details = [
-            {
-                "ball": int(nums[idx]),
-                "pos": None,
-                "pos_hits": None,
-                "freq": int(freq_70[nums[idx]]),
-                "score": float(scores[idx]),
-            }
+            {"ball": int(nums[idx]), "pos": None, "freq": int(freq_70[nums[idx]])}
             for idx in order[:5]
         ]
         return top5, details
 
+    # --- STRATEGIE 4 i 5: HYBRYDA POZYCJE T+1 / CZYSTE POZYCJE T+1 ---
     pos_hits = data["prefix_pos_hit"][t] - data["prefix_pos_hit"][start]
-    balls_t = data["pos_matrix"][t]
     ball_freqs = freq_70[balls_t]
     last_trans_hit = data["pos_hit_next"][t - 1] if t >= 1 else np.zeros(20, dtype=np.int16)
 
@@ -371,7 +477,6 @@ def predict_top5_at_step(
             "pos": int(p + 1),
             "pos_hits": int(pos_hits[p]),
             "freq": int(ball_freqs[p]),
-            "score": float(scores[p]),
         }
         for p in order[:5]
     ]
@@ -436,19 +541,18 @@ def summarize_window_log(
     window_id,
     next_top5: list,
     next_details: list,
+    stake: float,
     is_meta: bool = False,
     meta_lookback: int = None,
     next_chosen_w: int = None,
 ) -> dict:
-    """
-    Jedna wspólna funkcja agregująca wyniki T+1 i T+1/T+2 dla wszystkich 3 par
-    (#1+#2, #1+#3, #2+#3), trójki 3/3 i 2+/3 — używana dla okien Z3..Z25 oraz META.
-    """
     trials_t1 = len(all_trials_log)
     t2_entries = [r for r in all_trials_log if r["has_t2"]]
     trials_t2 = len(t2_entries)
 
-    idx_t1 = {"p12": [], "p13": [], "p23": [], "h33": [], "h2p": []}
+    idx_t1 = {"p12": [], "p13": [], "p23": [], "h33": [], "h2p": [], "h2p4": []}
+    win2_t1 = win3_t1 = win4_t1 = 0.0
+
     for i, r in enumerate(all_trials_log):
         if r["hit_p12_t1"]:
             idx_t1["p12"].append(i)
@@ -460,9 +564,17 @@ def summarize_window_log(
             idx_t1["h33"].append(i)
         if r["hit_2plus_t1"]:
             idx_t1["h2p"].append(i)
+        if r["hit_2plus4_t1"]:
+            idx_t1["h2p4"].append(i)
 
-    idx_t2 = {"p12": [], "p13": [], "p23": [], "h33": [], "h2p": []}
+        win2_t1 += payout_for_hits(r["c2_t1"], KENO_PAYOUT_MULT_2, stake)
+        win3_t1 += payout_for_hits(r["c3_t1"], KENO_PAYOUT_MULT_3, stake)
+        win4_t1 += payout_for_hits(r["c4_t1"], KENO_PAYOUT_MULT_4, stake)
+
+    idx_t2 = {"p12": [], "p13": [], "p23": [], "h33": [], "h2p": [], "h2p4": []}
     union_p12_cnt = 0
+    win2_t2 = win3_t2 = win4_t2 = 0.0
+
     for j, r in enumerate(t2_entries):
         if r["hit_p12_t2"]:
             idx_t2["p12"].append(j)
@@ -474,8 +586,32 @@ def summarize_window_log(
             idx_t2["h33"].append(j)
         if r["hit_2plus_t2"]:
             idx_t2["h2p"].append(j)
+        if r["hit_2plus4_t2"]:
+            idx_t2["h2p4"].append(j)
         if r["union_2_2_t2"]:
             union_p12_cnt += 1
+
+        # Gra kuponem na 2 kolejne losowania: płacimy 2*stawka i zbieramy wygrane z T+1 i T+2
+        win2_t2 += payout_for_hits(r["c2_t1"], KENO_PAYOUT_MULT_2, stake) + payout_for_hits(r["c2_s2"], KENO_PAYOUT_MULT_2, stake)
+        win3_t2 += payout_for_hits(r["c3_t1"], KENO_PAYOUT_MULT_3, stake) + payout_for_hits(r["c3_s2"], KENO_PAYOUT_MULT_3, stake)
+        win4_t2 += payout_for_hits(r["c4_t1"], KENO_PAYOUT_MULT_4, stake) + payout_for_hits(r["c4_s2"], KENO_PAYOUT_MULT_4, stake)
+
+    cost_t1 = trials_t1 * stake
+    cost_t2 = trials_t2 * 2.0 * stake
+
+    def fin_pack(win_val, cost_val):
+        net = win_val - cost_val
+        roi = (net / cost_val * 100.0) if cost_val > 0 else 0.0
+        return {"win": win_val, "cost": cost_val, "net": net, "roi": roi}
+
+    finance = {
+        "t1_2": fin_pack(win2_t1, cost_t1),
+        "t1_3": fin_pack(win3_t1, cost_t1),
+        "t1_4": fin_pack(win4_t1, cost_t1),
+        "t2_2": fin_pack(win2_t2, cost_t2),
+        "t2_3": fin_pack(win3_t2, cost_t2),
+        "t2_4": fin_pack(win4_t2, cost_t2),
+    }
 
     pairs_stats = {}
     for pk in ("p12", "p13", "p23"):
@@ -501,6 +637,8 @@ def summarize_window_log(
     pct_2_2_t2 = pairs_stats["p12"]["pct_t2"]
     pct_3_3_t1 = (len(idx_t1["h33"]) / trials_t1 * 100.0) if trials_t1 > 0 else 0.0
     pct_3_3_t2 = (len(idx_t2["h33"]) / trials_t2 * 100.0) if trials_t2 > 0 else 0.0
+    pct_2p4_t1 = (len(idx_t1["h2p4"]) / trials_t1 * 100.0) if trials_t1 > 0 else 0.0
+    pct_2p4_t2 = (len(idx_t2["h2p4"]) / trials_t2 * 100.0) if trials_t2 > 0 else 0.0
     pct_union_t2 = (union_p12_cnt / trials_t2 * 100.0) if trials_t2 > 0 else 0.0
 
     return {
@@ -515,15 +653,20 @@ def summarize_window_log(
         "best_pair_t2": best_pair_t2,
         "pct_2_2_t1": pct_2_2_t1,
         "pct_3_3_t1": pct_3_3_t1,
+        "pct_2p4_t1": pct_2p4_t1,
         "pct_2_2_t2": pct_2_2_t2,
         "pct_3_3_t2": pct_3_3_t2,
+        "pct_2p4_t2": pct_2p4_t2,
         "pct_union_t2": pct_union_t2,
         "gap_2_2_t1": pairs_stats["p12"]["gap_t1"],
         "gap_3_3_t1": compute_gap_stats(idx_t1["h33"], trials_t1),
         "gap_2plus_t1": compute_gap_stats(idx_t1["h2p"], trials_t1),
+        "gap_2plus4_t1": compute_gap_stats(idx_t1["h2p4"], trials_t1),
         "gap_2_2_t2": pairs_stats["p12"]["gap_t2"],
         "gap_3_3_t2": compute_gap_stats(idx_t2["h33"], trials_t2),
         "gap_2plus_t2": compute_gap_stats(idx_t2["h2p"], trials_t2),
+        "gap_2plus4_t2": compute_gap_stats(idx_t2["h2p4"], trials_t2),
+        "finance": finance,
         "next_top5": next_top5,
         "next_details": next_details,
         "all_trials_log": all_trials_log,
@@ -535,37 +678,40 @@ def summarize_window_log(
 def build_summary_row(label: str, w_info: dict, use_t2: bool, is_meta: bool = False) -> dict:
     ps = w_info["pairs_stats"]
     g2_t1 = w_info["gap_2_2_t1"]
-    g3_t1 = w_info["gap_3_3_t1"]
-    g2_t2 = w_info["gap_2_2_t2"]
+    g4_t1 = w_info["gap_2plus4_t1"]
     next_top5 = w_info["next_top5"]
     best_pk = w_info["best_pair_t2"] if use_t2 else w_info["best_pair_t1"]
+    fin = w_info["finance"]
+
+    f2 = fin["t2_2"] if use_t2 else fin["t1_2"]
+    f3 = fin["t2_3"] if use_t2 else fin["t1_3"]
+    f4 = fin["t2_4"] if use_t2 else fin["t1_4"]
 
     return {
         "Zakres": label,
         "Próby T+1": w_info["trials_t1"],
-        "Traf. 2/2 (T+1)": g2_t1["hits"],
         "% #1+#2 (T+1)": round(ps["p12"]["pct_t1"], 2),
         "% #1+#3 (T+1)": round(ps["p13"]["pct_t1"], 2),
         "% #2+#3 (T+1)": round(ps["p23"]["pct_t1"], 2),
         "Najl. para": PAIR_META[best_pk]["label"],
         "z #1+#2": round(ps["p12"]["z_t1"], 2),
-        "Traf. 3/3 (T+1)": g3_t1["hits"],
         "% 3/3 (T+1)": round(w_info["pct_3_3_t1"], 2),
-        "Akt. odst. #1+#2": g2_t1["current_gap"],
-        "Śr. odst. #1+#2": round(g2_t1["avg_gap"], 1) if g2_t1["avg_gap"] is not None else np.nan,
-        "Max odst. #1+#2": g2_t1["max_gap"],
-        "Próby 2-los.": w_info["trials_t2"],
+        "% 2+/4 (T+1)": round(w_info["pct_2p4_t1"], 2),
+        "Akt. #1+#2": g2_t1["current_gap"],
+        "Max #1+#2": g2_t1["max_gap"],
+        "Akt. 2+/4": g4_t1["current_gap"],
+        "Bilans 2L (zł)": round(f2["net"], 1),
+        "Bilans 3L (zł)": round(f3["net"], 1),
+        "Bilans 4L (zł)": round(f4["net"], 1),
         "% #1+#2 (2-los.)": round(ps["p12"]["pct_t2"], 2),
-        "% #1+#3 (2-los.)": round(ps["p13"]["pct_t2"], 2),
-        "% #2+#3 (2-los.)": round(ps["p23"]["pct_t2"], 2),
         "% 3/3 (2-los.)": round(w_info["pct_3_3_t2"], 2),
+        "% 2+/4 (2-los.)": round(w_info["pct_2p4_t2"], 2),
         "% suma T+1∪T+2": round(w_info["pct_union_t2"], 2),
-        "Akt. odst. (2-los.)": g2_t2["current_gap"],
         "Score T+1": round(w_info["score_t1"], 2),
         "Score 2-los.": round(w_info["score_t2"], 2),
         "Dwójka #1+#2": f"{next_top5[0]:02d}, {next_top5[1]:02d}",
-        "#3": f"{next_top5[2]:02d}",
-        "#4|5": f"{next_top5[3]:02d}|{next_top5[4]:02d}",
+        "#3|#4": f"{next_top5[2]:02d}|{next_top5[3]:02d}",
+        "#5": f"{next_top5[4]:02d}",
         "_is_meta": is_meta,
     }
 
@@ -581,6 +727,7 @@ def compute_meta_walkforward(
     respect_night_break: bool,
     strict_session_window: bool,
     tiebreak_mode: str,
+    stake: float,
 ):
     n = data["n"]
     sessions = data["sessions"]
@@ -653,7 +800,6 @@ def compute_meta_walkforward(
         cloned["chosen_w"] = avail_w[best_wi]
         meta_log.append(cloned)
 
-    # Wybór okna na nadchodzące losowanie t = n - 1
     next_cutoff = (n - 2) if use_t2 else (n - 1)
     best_next_key = None
     meta_next_w = avail_w[0]
@@ -682,6 +828,7 @@ def compute_meta_walkforward(
         window_id="META",
         next_top5=next_top5,
         next_details=next_details,
+        stake=stake,
         is_meta=True,
         meta_lookback=meta_lookback,
         next_chosen_w=meta_next_w,
@@ -698,6 +845,7 @@ def run_backtest_all_windows(
     meta_lookback: int,
     use_t2: bool,
     optimize_goal: str,
+    stake: float,
 ):
     data = precompute_matrices(df, respect_night_break=respect_night_break)
     n = data["n"]
@@ -733,21 +881,23 @@ def run_backtest_all_windows(
             h4_t1, h5_t1 = (p4 in set1), (p5 in set1)
             f1 = (h1_t1, h2_t1, h3_t1, h4_t1, h5_t1)
 
-            c3_t1 = int(h1_t1) + int(h2_t1) + int(h3_t1)
+            c2_t1 = int(h1_t1) + int(h2_t1)
+            c3_t1 = c2_t1 + int(h3_t1)
+            c4_t1 = c3_t1 + int(h4_t1)
+
             hit_p12_t1 = h1_t1 and h2_t1
             hit_p13_t1 = h1_t1 and h3_t1
             hit_p23_t1 = h2_t1 and h3_t1
             hit_3_3_t1 = (c3_t1 == 3)
             hit_2plus_t1 = (c3_t1 >= 2)
+            hit_2plus4_t1 = (c4_t1 >= 2)
 
             # --- WERYFIKACJA T+1 lub T+2 ---
             has_t2 = (t + 2 < n) and ((not respect_night_break) or (sessions[t] == sessions[t + 2]))
             f2 = None
-            hit_p12_t2 = False
-            hit_p13_t2 = False
-            hit_p23_t2 = False
-            hit_3_3_t2 = False
-            hit_2plus_t2 = False
+            c2_s2 = c3_s2 = c4_s2 = 0
+            hit_p12_t2 = hit_p13_t2 = hit_p23_t2 = False
+            hit_3_3_t2 = hit_2plus_t2 = hit_2plus4_t2 = False
             union_2_2_t2 = False
 
             if has_t2:
@@ -756,12 +906,16 @@ def run_backtest_all_windows(
                 h4_s2, h5_s2 = (p4 in set2), (p5 in set2)
                 f2 = (h1_s2, h2_s2, h3_s2, h4_s2, h5_s2)
 
-                c3_s2 = int(h1_s2) + int(h2_s2) + int(h3_s2)
+                c2_s2 = int(h1_s2) + int(h2_s2)
+                c3_s2 = c2_s2 + int(h3_s2)
+                c4_s2 = c3_s2 + int(h4_s2)
+
                 hit_p12_t2 = hit_p12_t1 or (h1_s2 and h2_s2)
                 hit_p13_t2 = hit_p13_t1 or (h1_s2 and h3_s2)
                 hit_p23_t2 = hit_p23_t1 or (h2_s2 and h3_s2)
                 hit_3_3_t2 = hit_3_3_t1 or (c3_s2 == 3)
                 hit_2plus_t2 = hit_2plus_t1 or (c3_s2 >= 2)
+                hit_2plus4_t2 = hit_2plus4_t1 or (c4_s2 >= 2)
 
                 union_12 = set1 | set2
                 union_2_2_t2 = (p1 in union_12) and (p2 in union_12)
@@ -779,17 +933,25 @@ def run_backtest_all_windows(
                 "top5": top5,
                 "flags_t1": f1,
                 "flags_s2": f2,
+                "c2_t1": c2_t1,
+                "c3_t1": c3_t1,
+                "c4_t1": c4_t1,
+                "c2_s2": c2_s2,
+                "c3_s2": c3_s2,
+                "c4_s2": c4_s2,
                 "has_t2": has_t2,
                 "hit_p12_t1": hit_p12_t1,
                 "hit_p13_t1": hit_p13_t1,
                 "hit_p23_t1": hit_p23_t1,
                 "hit_3_3_t1": hit_3_3_t1,
                 "hit_2plus_t1": hit_2plus_t1,
+                "hit_2plus4_t1": hit_2plus4_t1,
                 "hit_p12_t2": hit_p12_t2,
                 "hit_p13_t2": hit_p13_t2,
                 "hit_p23_t2": hit_p23_t2,
                 "hit_3_3_t2": hit_3_3_t2,
                 "hit_2plus_t2": hit_2plus_t2,
+                "hit_2plus4_t2": hit_2plus4_t2,
                 "union_2_2_t2": union_2_2_t2,
             })
 
@@ -801,6 +963,7 @@ def run_backtest_all_windows(
             window_id=w,
             next_top5=next_top5,
             next_details=next_details,
+            stake=stake,
             is_meta=False,
         )
         detailed_by_window[w] = w_info
@@ -817,6 +980,7 @@ def run_backtest_all_windows(
         respect_night_break=respect_night_break,
         strict_session_window=strict_session_window,
         tiebreak_mode=tiebreak_mode,
+        stake=stake,
     )
 
     df_summary = pd.DataFrame(summary_rows)
@@ -838,10 +1002,6 @@ def compute_local_consensus(
     avail_sorted_w: list,
     detailed_by_window: dict,
 ):
-    """
-    Lokalny konsensus sąsiadów (np. Z5, Z6, [Z7], Z8, Z9) — waga rośnie wraz z bliskością
-    do zakresu centralnego (anchor_w), bez mieszania odległych okien jak Z7 + Z25.
-    """
     if not neighbor_windows:
         return [], []
     anchor_idx = avail_sorted_w.index(anchor_w) if anchor_w in avail_sorted_w else 0
@@ -850,7 +1010,7 @@ def compute_local_consensus(
     scores = {}
     for w in neighbor_windows:
         dist = abs(avail_sorted_w.index(w) - anchor_idx)
-        w_weight = (max_dist + 1) - dist  # najbliższe okno ma największą wagę
+        w_weight = (max_dist + 1) - dist
         top3 = detailed_by_window[w]["next_top5"][:3]
         for pos_i, ball in enumerate(top3):
             scores[ball] = scores.get(ball, 0) + w_weight * (3 - pos_i)
@@ -860,7 +1020,7 @@ def compute_local_consensus(
 
 
 # =====================================================================
-# KOMPONENT WIZUALNY: MAPA KAFELKÓW + MOBILNA TABELA PAR (#1+#2/#1+#3/#2+#3)
+# KOMPONENT WIZUALNY: MAPA KAFELKÓW + MOBILNA TABELA (PARY / 3L / 4L)
 # =====================================================================
 def render_heatmap_and_mobile_table(
     w_data: dict,
@@ -868,15 +1028,13 @@ def render_heatmap_and_mobile_table(
     track_mode: str,
     threshold_pair: int,
     threshold_triple: int,
+    threshold_quad: int,
     n_games: int,
     next_draw_id: int,
     next_time_short: str,
     strategy_short: str,
+    stake: float,
 ):
-    """
-    track_mode: "p12" (#1+#2), "p13" (#1+#3), "p23" (#2+#3) lub "triple" (2+/3).
-    Odstęp jest liczony na pełnej historii (bez przekłamania na początku wycinka n_games).
-    """
     raw_log = w_data["all_trials_log"]
     filtered_log = [r for r in raw_log if r["has_t2"]] if use_t2 else raw_log
 
@@ -884,33 +1042,44 @@ def render_heatmap_and_mobile_table(
         st.info("Brak wystarczającej liczby gier do wyświetlenia mapy i tabeli.")
         return
 
+    if track_mode not in ("p12", "p13", "p23", "triple", "quad"):
+        track_mode = "p12"
+
     is_meta = bool(w_data.get("is_meta", False))
     w_label = f"META ({w_data['meta_lookback']}g)" if is_meta else f"Z{w_data['window']}"
 
-    if track_mode not in ("p12", "p13", "p23", "triple"):
-        track_mode = "p12"
-        
     is_triple_mode = (track_mode == "triple")
-    active_thresh = threshold_triple if is_triple_mode else threshold_pair
+    is_quad_mode = (track_mode == "quad")
+    is_pair_mode = track_mode in ("p12", "p13", "p23")
 
-    if is_triple_mode:
+    if is_quad_mode:
+        active_thresh = threshold_quad
+        tracked_idx = (0, 1, 2, 3)
+        tracked_label = "2+/4"
+        odst_header = "Odst.4"
+        tri_header = "Czwórka (#1 #2 #3 #4)"
+        last_col_header = "#5"
+        yellow_legend_lbl = f"Odst. 2+/4 &gt;{threshold_quad}"
+    elif is_triple_mode:
+        active_thresh = threshold_triple
         tracked_idx = (0, 1, 2)
         tracked_label = "2+/3"
         odst_header = "Odst.3"
         tri_header = "Trójka (#1 #2 #3)"
-        hit_legend_lbl = "2+/3 (Trójka)"
+        last_col_header = "#4|5"
         yellow_legend_lbl = f"Odst. 2+/3 &gt;{threshold_triple}"
     else:
+        active_thresh = threshold_pair
         pm = PAIR_META[track_mode]
         tracked_idx = pm["idx"]
         tracked_label = pm["label"]
         odst_header = f"Odst.{tracked_label}"
         tri_header = f"Trójka ({pm['header_dots']})"
-        hit_legend_lbl = f"2/2 ({tracked_label})"
+        last_col_header = "#4|5"
         yellow_legend_lbl = f"Odst. {tracked_label} &gt;{threshold_pair}"
 
-    # Pełny przebieg chronologiczny po CAŁYM filtered_log -> dokładny odstęp bez artefaktu cięcia
-    gap_p12 = gap_p13 = gap_p23 = gap_2plus = 0
+    # Pełny przebieg chronologiczny -> dokładny ciągły odstęp + bilans slice
+    gap_p12 = gap_p13 = gap_p23 = gap_2plus = gap_quad = 0
     full_enriched = []
 
     for item in filtered_log:
@@ -923,41 +1092,69 @@ def render_heatmap_and_mobile_table(
             is_p13 = item["hit_p13_t2"]
             is_p23 = item["hit_p23_t2"]
             is_2plus = item["hit_2plus_t2"]
+            is_quad = item["hit_2plus4_t2"]
 
-            # Wybór losowania (T+1 vs T+2), które lepiej reprezentuje aktualnie śledzony tryb
-            if is_triple_mode:
-                c3_1 = int(f1[0]) + int(f1[1]) + int(f1[2])
-                c3_2 = int(f2[0]) + int(f2[1]) + int(f2[2])
-                r1 = (int(c3_1 == 3), int(c3_1 >= 2), c3_1)
-                r2 = (int(c3_2 == 3), int(c3_2 >= 2), c3_2)
+            if is_quad_mode:
+                c4_1 = item["c4_t1"]
+                c4_2 = item["c4_s2"]
+                if c4_2 > c4_1:
+                    disp_flags, tag_sub = f2, "T+2"
+                else:
+                    disp_flags, tag_sub = f1, "T+1"
+            elif is_triple_mode:
+                c3_1 = item["c3_t1"]
+                c3_2 = item["c3_s2"]
+                if c3_2 > c3_1:
+                    disp_flags, tag_sub = f2, "T+2"
+                else:
+                    disp_flags, tag_sub = f1, "T+1"
             else:
                 ia, ib = tracked_idx
                 cp_1 = int(f1[ia]) + int(f1[ib])
                 cp_2 = int(f2[ia]) + int(f2[ib])
-                c3_1 = int(f1[0]) + int(f1[1]) + int(f1[2])
-                c3_2 = int(f2[0]) + int(f2[1]) + int(f2[2])
-                r1 = (int(c3_1 == 3), int(cp_1 == 2), cp_1, c3_1)
-                r2 = (int(c3_2 == 3), int(cp_2 == 2), cp_2, c3_2)
+                r1 = (int(item["c3_t1"] == 3), int(cp_1 == 2), cp_1, item["c3_t1"])
+                r2 = (int(item["c3_s2"] == 3), int(cp_2 == 2), cp_2, item["c3_s2"])
+                if r2 > r1:
+                    disp_flags, tag_sub = f2, "T+2"
+                else:
+                    disp_flags, tag_sub = f1, "T+1"
 
-            if r2 > r1:
-                disp_flags = f2
-                tag_sub = "T+2"
+            # Wygrana pieniężna na 2 kolejne losowania (koszt 2 * stake)
+            cost_step = 2.0 * stake
+            if is_quad_mode:
+                win_step = payout_for_hits(item["c4_t1"], KENO_PAYOUT_MULT_4, stake) + payout_for_hits(item["c4_s2"], KENO_PAYOUT_MULT_4, stake)
+            elif is_triple_mode:
+                win_step = payout_for_hits(item["c3_t1"], KENO_PAYOUT_MULT_3, stake) + payout_for_hits(item["c3_s2"], KENO_PAYOUT_MULT_3, stake)
             else:
-                disp_flags = f1
-                tag_sub = "T+1"
+                ia, ib = tracked_idx
+                hp_1 = int(f1[ia]) + int(f1[ib])
+                hp_2 = int(f2[ia]) + int(f2[ib])
+                win_step = payout_for_hits(hp_1, KENO_PAYOUT_MULT_2, stake) + payout_for_hits(hp_2, KENO_PAYOUT_MULT_2, stake)
         else:
             is_33 = item["hit_3_3_t1"]
             is_p12 = item["hit_p12_t1"]
             is_p13 = item["hit_p13_t1"]
             is_p23 = item["hit_p23_t1"]
             is_2plus = item["hit_2plus_t1"]
+            is_quad = item["hit_2plus4_t1"]
             disp_flags = f1
             tag_sub = ""
+
+            cost_step = stake
+            if is_quad_mode:
+                win_step = payout_for_hits(item["c4_t1"], KENO_PAYOUT_MULT_4, stake)
+            elif is_triple_mode:
+                win_step = payout_for_hits(item["c3_t1"], KENO_PAYOUT_MULT_3, stake)
+            else:
+                ia, ib = tracked_idx
+                hp_1 = int(f1[ia]) + int(f1[ib])
+                win_step = payout_for_hits(hp_1, KENO_PAYOUT_MULT_2, stake)
 
         gap_p12 = 0 if is_p12 else (gap_p12 + 1)
         gap_p13 = 0 if is_p13 else (gap_p13 + 1)
         gap_p23 = 0 if is_p23 else (gap_p23 + 1)
         gap_2plus = 0 if is_2plus else (gap_2plus + 1)
+        gap_quad = 0 if is_quad else (gap_quad + 1)
 
         if track_mode == "p12":
             active_hit, active_gap = is_p12, gap_p12
@@ -965,15 +1162,18 @@ def render_heatmap_and_mobile_table(
             active_hit, active_gap = is_p13, gap_p13
         elif track_mode == "p23":
             active_hit, active_gap = is_p23, gap_p23
-        else:
+        elif track_mode == "triple":
             active_hit, active_gap = is_2plus, gap_2plus
+        else:
+            active_hit, active_gap = is_quad, gap_quad
 
         c3_disp = int(disp_flags[0]) + int(disp_flags[1]) + int(disp_flags[2])
-        if is_triple_mode:
-            c_pair_disp = c3_disp
-        else:
-            c_pair_disp = int(disp_flags[tracked_idx[0]]) + int(disp_flags[tracked_idx[1]])
-
+        c4_disp = c3_disp + int(disp_flags[3])
+        c_pair_disp = (
+            int(disp_flags[tracked_idx[0]]) + int(disp_flags[tracked_idx[1]])
+            if is_pair_mode
+            else c3_disp
+        )
         is_warn = (not active_hit) and (active_gap > active_thresh)
 
         full_enriched.append({
@@ -985,63 +1185,81 @@ def render_heatmap_and_mobile_table(
             "is_p13": is_p13,
             "is_p23": is_p23,
             "is_2plus": is_2plus,
+            "is_quad": is_quad,
             "c3_disp": c3_disp,
+            "c4_disp": c4_disp,
             "c_pair_disp": c_pair_disp,
             "active_hit": active_hit,
             "active_gap": active_gap,
             "is_warn": is_warn,
+            "net_step": win_step - cost_step,
+            "cost_step": cost_step,
         })
 
     slice_rows = full_enriched[-n_games:] if len(full_enriched) > n_games else full_enriched
     total_n = len(slice_rows)
 
-    # Statystyki na wyświetlanym wycinku
+    cnt_active = sum(1 for r in slice_rows if r["active_hit"])
     cnt_p12 = sum(1 for r in slice_rows if r["is_p12"])
     cnt_p13 = sum(1 for r in slice_rows if r["is_p13"])
     cnt_p23 = sum(1 for r in slice_rows if r["is_p23"])
     cnt_33 = sum(1 for r in slice_rows if r["is_33"])
-    cnt_2plus = sum(1 for r in slice_rows if r["is_2plus"])
-    cnt_active = sum(1 for r in slice_rows if r["active_hit"])
+    cnt_q44 = sum(1 for r in slice_rows if r["c4_disp"] == 4)
+    cnt_q34 = sum(1 for r in slice_rows if r["c4_disp"] == 3)
+    cnt_q24 = sum(1 for r in slice_rows if r["c4_disp"] == 2)
     cnt_min1 = sum(1 for r in slice_rows if r["c_pair_disp"] >= 1)
+
     akt_active = slice_rows[-1]["active_gap"]
     max_active_slice = max(r["active_gap"] for r in slice_rows)
     akt_is_yellow = akt_active > active_thresh
 
+    slice_net = sum(r["net_step"] for r in slice_rows)
+    slice_cost = sum(r["cost_step"] for r in slice_rows)
+    slice_roi = (slice_net / slice_cost * 100.0) if slice_cost > 0 else 0.0
+    net_cls = "hl-green" if slice_net >= 0 else "hl-red"
+
     pct_active = cnt_active / total_n * 100.0
-    pct_p12 = cnt_p12 / total_n * 100.0
-    pct_p13 = cnt_p13 / total_n * 100.0
-    pct_p23 = cnt_p23 / total_n * 100.0
     horizon_tag = "2-los." if use_t2 else "T+1"
 
-    # --- SIATKA KAFELKÓW ---
+    # --- KAFELKI MAPY ---
     cols_per_row = 30
     tiles_html = []
     for r in slice_rows:
-        p1, p2, p3, _, _ = r["top5"]
-        if r["is_33"]:
-            t_cls = "t-cyan"
-            res_lbl = "3/3★"
-        elif r["active_hit"]:
-            t_cls = "t-red"
-            res_lbl = f"2/2 ({tracked_label})" if not is_triple_mode else "2/3"
-        elif r["is_warn"]:
-            t_cls = "t-yellow"
-            res_lbl = f"{r['c3_disp']}/3"
-        elif (not is_triple_mode) and r["is_2plus"]:
-            t_cls = "t-green"
-            res_lbl = "2/3 (inna para)"
+        t5 = r["top5"]
+        if is_quad_mode:
+            if r["c4_disp"] == 4:
+                t_cls, res_lbl = "t-cyan", "4/4★"
+            elif r["c4_disp"] == 3:
+                t_cls, res_lbl = "t-red", "3/4"
+            elif r["c4_disp"] == 2:
+                t_cls, res_lbl = "t-green", "2/4 (zwrot)"
+            elif r["is_warn"]:
+                t_cls, res_lbl = "t-yellow", f"{r['c4_disp']}/4"
+            else:
+                t_cls, res_lbl = "t-miss", f"{r['c4_disp']}/4"
+            nums_tip = f"{t5[0]:02d}-{t5[1]:02d}-{t5[2]:02d}-{t5[3]:02d}"
         else:
-            t_cls = "t-miss"
-            res_lbl = f"{r['c3_disp']}/3"
+            if r["is_33"]:
+                t_cls, res_lbl = "t-cyan", "3/3★"
+            elif r["active_hit"]:
+                t_cls = "t-red"
+                res_lbl = f"2/2 ({tracked_label})" if is_pair_mode else "2/3"
+            elif r["is_warn"]:
+                t_cls, res_lbl = "t-yellow", f"{r['c3_disp']}/3"
+            elif is_pair_mode and r["is_2plus"]:
+                t_cls, res_lbl = "t-green", "2/3 (inna para)"
+            else:
+                t_cls, res_lbl = "t-miss", f"{r['c3_disp']}/3"
+            nums_tip = f"{t5[0]:02d}-{t5[1]:02d}-{t5[2]:02d}"
 
         tip = (
             f"Los. #{r['target_id']} ({r['target_time']}) | "
-            f"Trójka: {p1:02d}-{p2:02d}-{p3:02d} | Wyn: {res_lbl} | "
+            f"Typ: {nums_tip} | Wyn: {res_lbl} | "
             f"{odst_header}: {'TRAF' if r['active_hit'] else r['active_gap']}"
         )
         tiles_html.append(f"<div class='tile {t_cls}' title='{tip}'></div>")
 
-    # --- WIERSZE TABELI (OD NAJNOWSZEGO DO NAJSTARSZEGO) ---
+    # --- WIERSZE TABELI ---
     next_top5 = w_data["next_top5"]
     next_odst_html = (
         f"<div class='odst-next'>NOWY</div><div class='odst-next-warn'>&#9888;akt:{akt_active}</div>"
@@ -1052,11 +1270,20 @@ def render_heatmap_and_mobile_table(
         f"<span class='meta-chip'>Z{w_data['next_chosen_w']}</span>" if is_meta else ""
     )
 
+    n_pills = 4 if is_quad_mode else 3
+    pill_size_cls = "pill-sm" if is_quad_mode else ""
+
     next_pills = []
-    for pos_i in range(3):
+    for pos_i in range(n_pills):
         is_tr = pos_i in tracked_idx
         p_cls = "pill-next-tr" if is_tr else "pill-next-aux"
-        next_pills.append(f"<span class='pill {p_cls}'>{next_top5[pos_i]:02d}</span>")
+        next_pills.append(f"<span class='pill {pill_size_cls} {p_cls}'>{next_top5[pos_i]:02d}</span>")
+
+    next_last_col = (
+        f"<span class='n45-next'>{next_top5[4]:02d}</span>"
+        if is_quad_mode
+        else f"<span class='n45-next'>{next_top5[3]:02d}</span><span class='sep'>|</span><span class='n45-next'>{next_top5[4]:02d}</span>"
+    )
 
     rows_html = [
         f"<tr class='row-next'>"
@@ -1065,8 +1292,7 @@ def render_heatmap_and_mobile_table(
         f"<td class='col-tri'><div class='tri-wrap'>{''.join(next_pills)}</div></td>"
         f"<td class='col-wyn'><span class='badge b-next'>TYP</span></td>"
         f"<td class='col-odst'>{next_odst_html}</td>"
-        f"<td class='col-45'><span class='n45-next'>{next_top5[3]:02d}</span>"
-        f"<span class='sep'>|</span><span class='n45-next'>{next_top5[4]:02d}</span></td>"
+        f"<td class='col-45'>{next_last_col}</td>"
         f"</tr>"
     ]
 
@@ -1075,41 +1301,44 @@ def render_heatmap_and_mobile_table(
         top5 = r["top5"]
         flags = r["disp_flags"]
 
-        # Klasa wiersza i kolumna Wyn.
-        if r["is_33"]:
-            row_cls = "row-cyan"
-            wyn_html = "<span class='badge b-cyan'>3/3&#9733;</span>"
-        elif r["active_hit"]:
-            row_cls = "row-red"
-            wyn_html = (
-                "<span class='badge b-red'>2/3</span>"
-                if is_triple_mode
-                else "<span class='badge b-red'>2/2</span>"
-            )
-        elif r["is_warn"]:
-            row_cls = "row-yellow"
-            if (not is_triple_mode) and r["is_2plus"]:
-                wyn_html = f"<span class='badge b-green-dim'>2/3</span><div class='sub-pair'>{r['c_pair_disp']}/2</div>"
-            elif (not is_triple_mode) and r["c_pair_disp"] == 1:
-                wyn_html = "<span class='wyn-part'>1/2</span>"
+        if is_quad_mode:
+            if r["c4_disp"] == 4:
+                row_cls, wyn_html = "row-cyan", "<span class='badge b-cyan'>4/4&#9733;</span>"
+            elif r["c4_disp"] == 3:
+                row_cls, wyn_html = "row-red", "<span class='badge b-red'>3/4</span>"
+            elif r["c4_disp"] == 2:
+                row_cls, wyn_html = "row-green", "<span class='badge b-green'>2/4</span>"
+            elif r["is_warn"]:
+                row_cls, wyn_html = "row-yellow", f"<span class='wyn-yellow'>{r['c4_disp']}/4</span>"
             else:
-                wyn_html = f"<span class='wyn-yellow'>{r['c3_disp']}/3</span>"
-        elif (not is_triple_mode) and r["is_2plus"]:
-            row_cls = "row-green"
-            wyn_html = f"<span class='badge b-green'>2/3</span><div class='sub-pair'>{r['c_pair_disp']}/2</div>"
-        elif (not is_triple_mode) and r["c_pair_disp"] == 1:
-            row_cls = "row-norm"
-            wyn_html = "<span class='wyn-part'>1/2</span>"
+                row_cls, wyn_html = "row-norm", f"<span class='wyn-dim'>{r['c4_disp']}/4</span>"
         else:
-            row_cls = "row-norm"
-            wyn_html = f"<span class='wyn-dim'>{r['c3_disp']}/3</span>"
+            if r["is_33"]:
+                row_cls, wyn_html = "row-cyan", "<span class='badge b-cyan'>3/3&#9733;</span>"
+            elif r["active_hit"]:
+                row_cls = "row-red"
+                wyn_html = "<span class='badge b-red'>2/3</span>" if is_triple_mode else "<span class='badge b-red'>2/2</span>"
+            elif r["is_warn"]:
+                row_cls = "row-yellow"
+                if is_pair_mode and r["is_2plus"]:
+                    wyn_html = f"<span class='badge b-green-dim'>2/3</span><div class='sub-pair'>{r['c_pair_disp']}/2</div>"
+                elif is_pair_mode and r["c_pair_disp"] == 1:
+                    wyn_html = "<span class='wyn-part'>1/2</span>"
+                else:
+                    wyn_html = f"<span class='wyn-yellow'>{r['c3_disp']}/3</span>"
+            elif is_pair_mode and r["is_2plus"]:
+                row_cls = "row-green"
+                wyn_html = f"<span class='badge b-green'>2/3</span><div class='sub-pair'>{r['c_pair_disp']}/2</div>"
+            elif is_pair_mode and r["c_pair_disp"] == 1:
+                row_cls, wyn_html = "row-norm", "<span class='wyn-part'>1/2</span>"
+            else:
+                row_cls, wyn_html = "row-norm", f"<span class='wyn-dim'>{r['c3_disp']}/3</span>"
 
         if use_t2 and r["active_hit"] and r["tag_sub"]:
             wyn_html += f"<div class='sub-t2'>{r['tag_sub']}</div>"
 
-        # 3 pigułki z wyraźnym wyróżnieniem śledzonej pary (bez przestawiania kolejności #1, #2, #3)
         pills_html = []
-        for pos_i in range(3):
+        for pos_i in range(n_pills):
             is_tr = pos_i in tracked_idx
             is_hit_ball = flags[pos_i]
             if is_tr:
@@ -1121,9 +1350,8 @@ def render_heatmap_and_mobile_table(
                     p_cls = "pill-miss-tr"
             else:
                 p_cls = "pill-hit-aux" if is_hit_ball else "pill-miss-aux"
-            pills_html.append(f"<span class='pill {p_cls}'>{top5[pos_i]:02d}</span>")
+            pills_html.append(f"<span class='pill {pill_size_cls} {p_cls}'>{top5[pos_i]:02d}</span>")
 
-        # Kolumna Odst.
         if r["active_hit"]:
             odst_html = "<span class='odst-traf'>TRAF</span>"
         elif r["is_warn"]:
@@ -1131,8 +1359,14 @@ def render_heatmap_and_mobile_table(
         else:
             odst_html = f"<span class='odst-num'>{r['active_gap']}</span>"
 
-        c4_cls = "n45-hit" if flags[3] else "n45-dim"
-        c5_cls = "n45-hit" if flags[4] else "n45-dim"
+        if is_quad_mode:
+            c5_cls = "n45-hit" if flags[4] else "n45-dim"
+            last_col_html = f"<span class='{c5_cls}'>{top5[4]:02d}</span>"
+        else:
+            c4_cls = "n45-hit" if flags[3] else "n45-dim"
+            c5_cls = "n45-hit" if flags[4] else "n45-dim"
+            last_col_html = f"<span class='{c4_cls}'>{top5[3]:02d}</span><span class='sep'>|</span><span class='{c5_cls}'>{top5[4]:02d}</span>"
+
         meta_chip = f" <span class='meta-chip'>Z{r['chosen_w']}</span>" if is_meta else ""
 
         rows_html.append(
@@ -1142,8 +1376,7 @@ def render_heatmap_and_mobile_table(
             f"<td class='col-tri'><div class='tri-wrap'>{''.join(pills_html)}</div></td>"
             f"<td class='col-wyn'>{wyn_html}</td>"
             f"<td class='col-odst'>{odst_html}</td>"
-            f"<td class='col-45'><span class='{c4_cls}'>{top5[3]:02d}</span>"
-            f"<span class='sep'>|</span><span class='{c5_cls}'>{top5[4]:02d}</span></td>"
+            f"<td class='col-45'>{last_col_html}</td>"
             f"</tr>"
         )
 
@@ -1155,17 +1388,48 @@ def render_heatmap_and_mobile_table(
                 f"</tr>"
             )
 
+    if is_quad_mode:
+        legend_html = (
+            f"<span class='leg-item'><span class='leg-box' style='background:#22d3ee;'></span>4/4&#9733; (60 zł)</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#ef4444;'></span>3/4 (4 zł)</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#16a34a;'></span>2/4 (zwrot 2 zł)</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#facc15;'></span>{yellow_legend_lbl}</span>"
+        )
+        sub_line_html = (
+            f"Rozkład 4L: <b class='hl-cyan'>4/4: {cnt_q44}x</b> &nbsp;|&nbsp; "
+            f"<b class='hl-red'>3/4: {cnt_q34}x</b> &nbsp;|&nbsp; "
+            f"<b class='hl-green'>2/4: {cnt_q24}x</b> &nbsp;|&nbsp; "
+            f"Bilans ({stake:.0f} zł/los): <b class='{net_cls}'>{slice_net:+.0f} zł ({slice_roi:+.1f}%)</b>"
+        )
+    else:
+        hit_leg = f"2/2 ({tracked_label})" if is_pair_mode else "2+/3 (Trójka)"
+        legend_html = (
+            f"<span class='leg-item'><span class='leg-box' style='background:#ef4444;'></span>{hit_leg}</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#22d3ee;'></span>3/3&#9733;</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#facc15;'></span>{yellow_legend_lbl}</span>"
+            f"<span class='leg-item'><span class='leg-box' style='background:#16a34a; opacity:0.8;'></span>Inne 2/3</span>"
+        )
+        sub_line_html = (
+            f"Pary: <b>#1+#2:</b> {cnt_p12}x ({cnt_p12/total_n*100:.1f}%) &nbsp;|&nbsp; "
+            f"<b>#1+#3:</b> {cnt_p13}x ({cnt_p13/total_n*100:.1f}%) &nbsp;|&nbsp; "
+            f"<b>#2+#3:</b> {cnt_p23}x ({cnt_p23/total_n*100:.1f}%) &nbsp;|&nbsp; "
+            f"<b class='hl-cyan'>3/3: {cnt_33}x</b> &nbsp;|&nbsp; "
+            f"Bilans ({stake:.0f} zł): <b class='{net_cls}'>{slice_net:+.0f} zł ({slice_roi:+.1f}%)</b>"
+        )
+
     summary_html = (
         f"Ost. <b>{total_n}</b> gier ({w_label} {strategy_short}, {horizon_tag}) &bull; "
         f"Śledzone <span class='code-tag'>{tracked_label}</span>: "
         f"<b class='hl-red'>{cnt_active}/{total_n} ({pct_active:.1f}%)</b>"
-        + (f", min.1/2: <b>{cnt_min1}/{total_n}</b>" if not is_triple_mode else "")
+        + (f", min.1/2: <b>{cnt_min1}/{total_n}</b>" if is_pair_mode else "")
         + f", odst.: <b class='{'hl-yellow' if akt_is_yellow else ''}'>akt. {akt_active}g</b> / max <b>{max_active_slice}g</b>"
-        f"<br><span class='sub-line'>Pary w wycinku: "
-        f"<b>#1+#2:</b> {cnt_p12}x ({pct_p12:.1f}%) &nbsp;|&nbsp; "
-        f"<b>#1+#3:</b> {cnt_p13}x ({pct_p13:.1f}%) &nbsp;|&nbsp; "
-        f"<b>#2+#3:</b> {cnt_p23}x ({pct_p23:.1f}%) &nbsp;|&nbsp; "
-        f"<b class='hl-cyan'>3/3: {cnt_33}x</b>, 2+/3: {cnt_2plus}x</span>"
+        f"<br><span class='sub-line'>{sub_line_html}</span>"
+    )
+
+    th_widths = (
+        ("20%", "41%", "13%", "15%", "11%")
+        if is_quad_mode
+        else ("21%", "35%", "14%", "16%", "14%")
     )
 
     full_html = f"""
@@ -1200,6 +1464,7 @@ def render_heatmap_and_mobile_table(
             }}
             .summary-card b {{ color: #f8fafc; }}
             .summary-card .hl-red {{ color: #f87171; }}
+            .summary-card .hl-green {{ color: #4ade80; }}
             .summary-card .hl-yellow {{ color: #facc15; }}
             .summary-card .hl-cyan {{ color: #22d3ee; }}
             .summary-card .sub-line {{ font-size: 11.5px; color: #94a3b8; }}
@@ -1212,7 +1477,6 @@ def render_heatmap_and_mobile_table(
                 font-size: 11.5px;
                 color: #f8fafc;
             }}
-            /* --- MAPA KAFELKÓW --- */
             .heatmap-card {{
                 background-color: #111622;
                 border: 1px solid #242c3d;
@@ -1229,34 +1493,20 @@ def render_heatmap_and_mobile_table(
                 margin-bottom: 8px;
                 align-items: center;
             }}
-            .leg-item {{
-                display: inline-flex;
-                align-items: center;
-                gap: 5px;
-            }}
-            .leg-box {{
-                width: 10px;
-                height: 10px;
-                border-radius: 2px;
-                display: inline-block;
-            }}
+            .leg-item {{ display: inline-flex; align-items: center; gap: 5px; }}
+            .leg-box {{ width: 10px; height: 10px; border-radius: 2px; display: inline-block; }}
             .grid {{
                 display: grid;
                 grid-template-columns: repeat({cols_per_row}, minmax(0, 1fr));
                 gap: 3px;
             }}
-            .tile {{
-                height: 16px;
-                border-radius: 2px;
-                background-color: #1f2738;
-            }}
+            .tile {{ height: 16px; border-radius: 2px; background-color: #1f2738; }}
             .t-miss {{ background-color: #1f2738; }}
             .t-cyan {{ background-color: #22d3ee; box-shadow: 0 0 5px rgba(34,211,238,0.65); }}
             .t-red {{ background-color: #ef4444; box-shadow: 0 0 5px rgba(239,68,68,0.65); }}
             .t-yellow {{ background-color: #facc15; box-shadow: 0 0 4px rgba(250,204,21,0.55); }}
-            .t-green {{ background-color: #16a34a; opacity: 0.72; }}
+            .t-green {{ background-color: #16a34a; opacity: 0.85; }}
 
-            /* --- TABELA MOBILNA --- */
             .tbl-wrap {{
                 background-color: #0e121b;
                 border: 1px solid #242c3d;
@@ -1264,11 +1514,7 @@ def render_heatmap_and_mobile_table(
                 overflow-y: auto;
                 max-height: 660px;
             }}
-            table {{
-                width: 100%;
-                border-collapse: collapse;
-                table-layout: fixed;
-            }}
+            table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
             thead {{
                 position: sticky;
                 top: 0;
@@ -1276,37 +1522,18 @@ def render_heatmap_and_mobile_table(
                 background-color: #141926;
                 border-bottom: 1px solid #2d3648;
             }}
-            th {{
-                padding: 8px 3px;
-                font-size: 11px;
-                font-weight: 700;
-                color: #facc15;
-                text-align: center;
-            }}
-            th.th-los {{ width: 21%; text-align: left; padding-left: 9px; }}
-            th.th-tri {{ width: 35%; }}
-            th.th-wyn {{ width: 14%; }}
-            th.th-odst {{ width: 16%; }}
-            th.th-45 {{ width: 14%; }}
+            th {{ padding: 8px 2px; font-size: 11px; font-weight: 700; color: #facc15; text-align: center; }}
+            th.th-los {{ width: {th_widths[0]}; text-align: left; padding-left: 8px; }}
+            th.th-tri {{ width: {th_widths[1]}; }}
+            th.th-wyn {{ width: {th_widths[2]}; }}
+            th.th-odst {{ width: {th_widths[3]}; }}
+            th.th-45 {{ width: {th_widths[4]}; }}
 
             tbody tr {{ border-bottom: 1px solid #1b2130; }}
-            td {{
-                padding: 6px 2px;
-                text-align: center;
-                vertical-align: middle;
-            }}
-            td.col-los {{ text-align: left; padding-left: 8px; }}
-            .los-id {{
-                font-size: 12px;
-                font-weight: 700;
-                color: #f1f5f9;
-                line-height: 1.15;
-            }}
-            .los-tm {{
-                font-size: 10px;
-                color: #7c8798;
-                line-height: 1.25;
-            }}
+            td {{ padding: 6px 2px; text-align: center; vertical-align: middle; }}
+            td.col-los {{ text-align: left; padding-left: 7px; }}
+            .los-id {{ font-size: 11.5px; font-weight: 700; color: #f1f5f9; line-height: 1.15; }}
+            .los-tm {{ font-size: 10px; color: #7c8798; line-height: 1.25; }}
             .meta-chip {{
                 background: #272145;
                 color: #c4b5fd;
@@ -1316,7 +1543,6 @@ def render_heatmap_and_mobile_table(
                 font-weight: 700;
             }}
 
-            /* Wiersze */
             tr.row-norm {{ background-color: #0f131d; }}
             tr.row-next {{
                 background: linear-gradient(90deg, rgba(0,170,255,0.18) 0%, rgba(17,24,39,0.95) 100%);
@@ -1336,7 +1562,7 @@ def render_heatmap_and_mobile_table(
                 border-left: 3px solid #facc15;
             }}
             tr.row-green {{
-                background: linear-gradient(90deg, rgba(22,101,52,0.28) 0%, rgba(14,48,32,0.15) 100%);
+                background: linear-gradient(90deg, rgba(22,101,52,0.30) 0%, rgba(14,48,32,0.16) 100%);
                 border-left: 3px solid #16a34a;
             }}
             tr.row-night td {{
@@ -1347,24 +1573,24 @@ def render_heatmap_and_mobile_table(
                 padding: 4px 6px;
             }}
 
-            /* Pigułki Trójki */
-            .tri-wrap {{
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                gap: 5px;
-            }}
+            .tri-wrap {{ display: inline-flex; align-items: center; justify-content: center; gap: 4px; }}
             .pill {{
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
                 min-width: 28px;
                 height: 22px;
-                padding: 0 4px;
+                padding: 0 3px;
                 border-radius: 5px;
                 font-size: 11.5px;
                 font-weight: 700;
                 font-variant-numeric: tabular-nums;
+            }}
+            .pill-sm {{
+                min-width: 23px;
+                height: 21px;
+                padding: 0 2px;
+                font-size: 10.5px;
             }}
             .pill-miss-tr {{
                 background-color: #1e273b;
@@ -1405,12 +1631,11 @@ def render_heatmap_and_mobile_table(
                 color: #94a3b8;
             }}
 
-            /* Kolumna Wynik */
             .badge {{
                 display: inline-block;
                 padding: 2px 6px;
                 border-radius: 5px;
-                font-size: 11px;
+                font-size: 10.5px;
                 font-weight: 800;
                 line-height: 1.2;
             }}
@@ -1425,7 +1650,6 @@ def render_heatmap_and_mobile_table(
             .sub-pair {{ font-size: 9px; color: #cbd5e1; line-height: 1.1; margin-top: 1px; }}
             .sub-t2 {{ font-size: 9px; color: #e2e8f0; margin-top: 1px; }}
 
-            /* Kolumna Odstęp */
             .odst-traf {{ color: #4ade80; font-size: 11px; font-weight: 800; }}
             .odst-yellow {{ color: #facc15; font-size: 12px; font-weight: 800; }}
             .odst-num {{ color: #94a3b8; font-size: 12px; font-weight: 600; }}
@@ -1433,12 +1657,7 @@ def render_heatmap_and_mobile_table(
             .odst-next-sub {{ color: #94a3b8; font-size: 9.5px; line-height: 1.1; }}
             .odst-next-warn {{ color: #facc15; font-size: 9.5px; font-weight: 800; line-height: 1.1; }}
 
-            /* Kolumna #4|5 */
-            .col-45 {{
-                font-size: 11px;
-                font-variant-numeric: tabular-nums;
-                white-space: nowrap;
-            }}
+            .col-45 {{ font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }}
             .n45-dim {{ color: #7c8798; font-weight: 500; }}
             .n45-hit {{ color: #4ade80; font-weight: 800; }}
             .n45-next {{ color: #cbd5e1; font-weight: 700; }}
@@ -1449,15 +1668,8 @@ def render_heatmap_and_mobile_table(
         <div class="app-frame">
             <div class="summary-card">{summary_html}</div>
             <div class="heatmap-card">
-                <div class="legend">
-                    <span class="leg-item"><span class="leg-box" style="background:#ef4444;"></span>{hit_legend_lbl}</span>
-                    <span class="leg-item"><span class="leg-box" style="background:#22d3ee;"></span>3/3&#9733;</span>
-                    <span class="leg-item"><span class="leg-box" style="background:#facc15;"></span>{yellow_legend_lbl}</span>
-                    <span class="leg-item"><span class="leg-box" style="background:#16a34a; opacity:0.8;"></span>Inne 2/3</span>
-                </div>
-                <div class="grid">
-                    {''.join(tiles_html)}
-                </div>
+                <div class="legend">{legend_html}</div>
+                <div class="grid">{''.join(tiles_html)}</div>
             </div>
 
             <div class="tbl-wrap">
@@ -1468,12 +1680,10 @@ def render_heatmap_and_mobile_table(
                             <th class="th-tri">{tri_header}</th>
                             <th class="th-wyn">Wyn.</th>
                             <th class="th-odst">{odst_header}</th>
-                            <th class="th-45">#4|5</th>
+                            <th class="th-45">{last_col_header}</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        {''.join(rows_html)}
-                    </tbody>
+                    <tbody>{''.join(rows_html)}</tbody>
                 </table>
             </div>
         </div>
@@ -1482,7 +1692,7 @@ def render_heatmap_and_mobile_table(
     """
     n_grid_rows = (total_n + cols_per_row - 1) // cols_per_row
     heatmap_height = 54 + n_grid_rows * 19
-    summary_height = 82
+    summary_height = 88
     components.html(full_html, height=summary_height + heatmap_height + 685, scrolling=False)
 
 
@@ -1498,7 +1708,7 @@ with hdr_right:
 df, status_msg = fetch_keno_full_history(target_draws=1500)
 
 with hdr_left:
-    st.markdown("### 🎯 Panel Analityczny Keno 1500 — Pary `#1+#2` / `#1+#3` / `#2+#3` i Sąsiedztwo")
+    st.markdown("### 🎯 Panel Analityczny Keno 1500 — Co-occurrence, Ciągi, 4L i Bilans")
     st.caption(status_msg)
 
 if df.empty:
@@ -1519,42 +1729,43 @@ st.info(
 )
 
 # =====================================================================
-# PANEL KONFIGURACJI (Z PRZEŁĄCZNIKIEM STAREGO VS NOWEGO TIE-BREAKERA)
+# PANEL KONFIGURACJI (NOWE SILNIKI + TIE-BREAKER + STAWKA KENO)
 # =====================================================================
-with st.expander("⚙️ Konfiguracja Algorytmu, Tie-breakera, Przerwy Nocnej i Sąsiedztwa", expanded=False):
-    c1, c2, c3 = st.columns([1.25, 1.1, 1.15])
+with st.expander("⚙️ Silnik Typowania, Stawka Keno, Przerwa Nocna i Sąsiedztwo", expanded=True):
+    c1, c2, c3 = st.columns([1.3, 1.1, 1.1])
     with c1:
+        strategy_options = [
+            "Pary współwystępujące (Co-occurrence — NOWA)",
+            "Ciągi powtórek (T-1 ∩ T — „kółko w kwadracie”)",
+            "Hybryda: Pozycje T+1 + Częstotliwość",
+            "Czyste Pozycje T+1 (oryginalna)",
+            "Częstotliwość liczb (Hot Numbers 1..70)",
+        ]
         strategy_label = st.radio(
-            "Metoda typowania liczb w oknie W:",
-            options=[
-                "Hybryda: Pozycje T+1 + Częstotliwość (zalecana)",
-                "Czyste Pozycje T+1 (jak w oryginalnym pliku)",
-                "Częstotliwość liczb (Hot Numbers w oknie W)",
-            ],
+            "Silnik typowania liczb w oknie W:",
+            options=strategy_options,
             index=0,
         )
         strategy_map = {
-            "Hybryda: Pozycje T+1 + Częstotliwość (zalecana)": ("hybrid", "Hyb"),
-            "Czyste Pozycje T+1 (jak w oryginalnym pliku)": ("pure_pos", "Poz"),
-            "Częstotliwość liczb (Hot Numbers w oknie W)": ("hot", "Hot"),
+            "Pary współwystępujące (Co-occurrence — NOWA)": ("cooc", "CoOc"),
+            "Ciągi powtórek (T-1 ∩ T — „kółko w kwadracie”)": ("streak", "Ciąg"),
+            "Hybryda: Pozycje T+1 + Częstotliwość": ("hybrid", "Hyb"),
+            "Czyste Pozycje T+1 (oryginalna)": ("pure_pos", "Poz"),
+            "Częstotliwość liczb (Hot Numbers 1..70)": ("hot", "Hot"),
         }
         strategy_key, strategy_short = strategy_map[strategy_label]
 
         tiebreak_mode = st.radio(
-            "Rozstrzyganie remisów (tie-breaker):",
-            options=["legacy", "unbiased"],
+            "Rozstrzyganie remisów:",
+            options=["unbiased", "legacy"],
             index=0,
-            format_func=lambda m: (
-                "Stary: klasyczny mergesort (bez składnika T-2 — jak wcześniej)"
-                if m == "legacy"
-                else "Nowy: neutralny hash + składnik T-2 (bez biasu niskich liczb)"
-            ),
-            help="Przełączaj między obiema metodami, aby bezpośrednio porównać skuteczność w rankingu.",
+            horizontal=True,
+            format_func=lambda m: "Neutralny (bez biasu niskich)" if m == "unbiased" else "Stary mergesort",
         )
 
     with c2:
         horizon_choice = st.radio(
-            "Horyzont wyboru najlepszego zakresu:",
+            "Horyzont wyboru lidera:",
             options=[
                 "1 kolejne losowanie (T+1)",
                 "2 kolejne losowania (T+1 lub T+2)",
@@ -1577,12 +1788,20 @@ with st.expander("⚙️ Konfiguracja Algorytmu, Tie-breakera, Przerwy Nocnej i 
             "Promień lokalnego konsensusu sąsiadów:",
             options=[1, 2, 3],
             index=1,
-            format_func=lambda r: f"±{r} sąsiednie zakresy (np. dla Z7: "
-            + ("Z6..Z8" if r == 1 else ("Z5..Z9" if r == 2 else "Z4..Z10"))
-            + ")",
+            format_func=lambda r: f"±{r} sąsiednie zakresy",
         )
 
     with c3:
+        stake_pln = float(
+            st.number_input(
+                "Stawka na 1 losowanie (zł, Keno PL):",
+                min_value=2.0,
+                max_value=20.0,
+                value=2.0,
+                step=2.0,
+                help="Wygrane Keno (dla 2 zł): 2/2=14 zł | 3L: 2/3=4 zł, 3/3=18 zł | 4L: 2/4=2 zł, 3/4=4 zł, 4/4=60 zł.",
+            )
+        )
         respect_night_break = st.checkbox(
             "Uwzględniaj przerwę nocną (23:54 ➔ 06:30)",
             value=True,
@@ -1591,16 +1810,15 @@ with st.expander("⚙️ Konfiguracja Algorytmu, Tie-breakera, Przerwy Nocnej i 
             "Resetuj okna W na starcie dnia (06:30)",
             value=True,
             disabled=not respect_night_break,
-            help="Dla Z25 pomija pierwsze 24 losowania poranne (~1h36m), stąd mniejsza liczba prób niż w Z3.",
         )
         meta_lookback = st.selectbox(
-            "Okno oceny Meta-Selektora (out-of-sample):",
+            "Okno Meta-Selektora (out-of-sample):",
             options=[50, 100, 150, 200],
             index=1,
-            format_func=lambda x: f"Ost. {x} zakończonych prób",
+            format_func=lambda x: f"Ost. {x} prób",
         )
 
-# Uruchomienie pełnego backtestu + Meta-Selektor out-of-sample
+# Uruchomienie pełnego backtestu + META
 df_summary, detailed_by_window, meta_info = run_backtest_all_windows(
     df=df,
     windows=TEST_WINDOWS,
@@ -1611,6 +1829,7 @@ df_summary, detailed_by_window, meta_info = run_backtest_all_windows(
     meta_lookback=int(meta_lookback),
     use_t2=use_t2,
     optimize_goal=optimize_goal,
+    stake=stake_pln,
 )
 
 if df_summary.empty:
@@ -1642,7 +1861,6 @@ if meta_info is not None:
 else:
     df_ranked_display = df_ranked_fixed.copy()
 
-# Lokalny konsensus sąsiadów wokół lidera (np. Z5..Z9 dla Z7 — BEZ łączenia Z7 z Z25!)
 avail_sorted_w = sorted(detailed_by_window.keys())
 leader_neighbors = get_neighbor_windows(best_w, avail_sorted_w, radius=int(neighbor_radius))
 local_cons_top2, local_cons_top3 = compute_local_consensus(
@@ -1650,7 +1868,6 @@ local_cons_top2, local_cons_top3 = compute_local_consensus(
 )
 neighbors_lbl = ", ".join(f"Z{w}" for w in leader_neighbors)
 
-# Najlepsza para w liderze (sprawdzenie #1+#2 vs #1+#3 vs #2+#3)
 best_pair_key_leader = best_info["best_pair_t2"] if use_t2 else best_info["best_pair_t1"]
 best_pair_lbl_leader = PAIR_META[best_pair_key_leader]["label"]
 best_pair_idx_leader = PAIR_META[best_pair_key_leader]["idx"]
@@ -1662,30 +1879,30 @@ best_pair_pct_leader = (
 )
 
 # =====================================================================
-# KARTA PREDYKCJI: 2 GŁÓWNE LICZBY + LOKALNY KONSENSUS SĄSIADÓW
+# KARTA PREDYKCJI: 2 GŁÓWNE LICZBY + CZWÓRKA + BILANS KENO
 # =====================================================================
+fin_b = best_info["finance"]
 if use_t2:
-    m_22, m_33 = best_info["pct_2_2_t2"], best_info["pct_3_3_t2"]
-    b_22, b_33 = PROB_2_2_T2, PROB_3_3_T2
+    m_22, m_4 = best_info["pct_2_2_t2"], best_info["pct_2p4_t2"]
+    b_22, b_4 = PROB_2_2_T2, PROB_2PLUS4_T2
     gap_now_22 = best_info["gap_2_2_t2"]["current_gap"]
-    gap_avg_22 = best_info["gap_2_2_t2"]["avg_gap"]
-    gap_now_33 = best_info["gap_3_3_t2"]["current_gap"]
+    gap_now_4 = best_info["gap_2plus4_t2"]["current_gap"]
+    f2_b, f3_b, f4_b = fin_b["t2_2"], fin_b["t2_3"], fin_b["t2_4"]
 else:
-    m_22, m_33 = best_info["pct_2_2_t1"], best_info["pct_3_3_t1"]
-    b_22, b_33 = PROB_2_2_T1, PROB_3_3_T1
+    m_22, m_4 = best_info["pct_2_2_t1"], best_info["pct_2p4_t1"]
+    b_22, b_4 = PROB_2_2_T1, PROB_2PLUS4_T1
     gap_now_22 = best_info["gap_2_2_t1"]["current_gap"]
-    gap_avg_22 = best_info["gap_2_2_t1"]["avg_gap"]
-    gap_now_33 = best_info["gap_3_3_t1"]["current_gap"]
+    gap_now_4 = best_info["gap_2plus4_t1"]["current_gap"]
+    f2_b, f3_b, f4_b = fin_b["t1_2"], fin_b["t1_3"], fin_b["t1_4"]
 
-tie_tag = "Stary mergesort" if tiebreak_mode == "legacy" else "Neutralny tie-breaker"
 alert_badge_html = (
     f"<span style='background:#facc15; color:#1c1503; font-size:11px; font-weight:800; "
-    f"padding:2px 8px; border-radius:999px; margin-left:6px;'>&#9888; ODST. #1+#2: {gap_now_22} (&gt;12)</span>"
+    f"padding:2px 8px; border-radius:999px; margin-left:6px;'>&#9888; ODST. 2/2: {gap_now_22} (&gt;12)</span>"
     if gap_now_22 > 12
     else ""
 )
 
-pred_col1, pred_col2, pred_col3 = st.columns([1.35, 1.0, 1.25], vertical_alignment="center")
+pred_col1, pred_col2, pred_col3 = st.columns([1.4, 1.0, 1.25], vertical_alignment="center")
 
 with pred_col1:
     st.markdown(
@@ -1693,35 +1910,41 @@ with pred_col1:
         <div style="background: linear-gradient(135deg, #132238 0%, #0d1626 100%);
                     border: 2px solid #00aaff; border-radius: 12px; padding: 14px 16px; text-align: center;">
             <div style="color: #93c5fd; font-size: 12.5px; margin-bottom: 6px;">
-                LIDER: <b>Z{best_w}</b> • {horizon_choice} • <span style="color:#cbd5e1;">{tie_tag}</span> {alert_badge_html}
+                LIDER: <b>Z{best_w}</b> • Silnik: <b>{strategy_short}</b> • {horizon_choice} {alert_badge_html}
             </div>
-            <div style="display: flex; justify-content: center; gap: 14px; margin: 10px 0;">
-                <div style="width: 60px; height: 60px; border-radius: 50%; background: #00aaff;
-                            color: #0b101b; font-size: 25px; font-weight: 800;
+            <div style="display: flex; justify-content: center; gap: 11px; margin: 10px 0;">
+                <div style="width: 58px; height: 58px; border-radius: 50%; background: #00aaff;
+                            color: #0b101b; font-size: 24px; font-weight: 800;
                             display: flex; align-items: center; justify-content: center;
                             box-shadow: 0 0 12px rgba(0,170,255,0.65);">
                     {best_top5[0]:02d}
                 </div>
-                <div style="width: 60px; height: 60px; border-radius: 50%; background: #00aaff;
-                            color: #0b101b; font-size: 25px; font-weight: 800;
+                <div style="width: 58px; height: 58px; border-radius: 50%; background: #00aaff;
+                            color: #0b101b; font-size: 24px; font-weight: 800;
                             display: flex; align-items: center; justify-content: center;
                             box-shadow: 0 0 12px rgba(0,170,255,0.65);">
                     {best_top5[1]:02d}
                 </div>
-                <div style="width: 50px; height: 50px; border-radius: 50%; background: #1e2a3d;
-                            border: 2px dashed #22d3ee; color: #22d3ee; font-size: 18px; font-weight: 700;
+                <div style="width: 48px; height: 48px; border-radius: 50%; background: #1e2a3d;
+                            border: 2px dashed #22d3ee; color: #22d3ee; font-size: 17px; font-weight: 700;
                             display: flex; align-items: center; justify-content: center; align-self: center;"
-                     title="3. liczba do Trójki">
+                     title="#3 do Trójki">
                     {best_top5[2]:02d}
                 </div>
+                <div style="width: 48px; height: 48px; border-radius: 50%; background: #1e2a3d;
+                            border: 2px dashed #4ade80; color: #4ade80; font-size: 17px; font-weight: 700;
+                            display: flex; align-items: center; justify-content: center; align-self: center;"
+                     title="#4 do Czwórki">
+                    {best_top5[3]:02d}
+                </div>
             </div>
-            <div style="color: #e2e8f0; font-size: 13px; margin-top: 4px;">
-                <b>#1+#2:</b> <span style="color:#7dd3fc;">{best_top5[0]:02d}, {best_top5[1]:02d}</span>
-                &nbsp;|&nbsp; <b>#3:</b> {best_top5[2]:02d}
-                &nbsp;|&nbsp; <b>#4|5:</b> {best_top5[3]:02d}|{best_top5[4]:02d}
+            <div style="color: #e2e8f0; font-size: 12.5px; margin-top: 4px;">
+                <b>Dwójka:</b> <span style="color:#7dd3fc;">{best_top5[0]:02d}, {best_top5[1]:02d}</span>
+                &nbsp;|&nbsp; <b>Czwórka:</b> <span style="color:#86efac;">{best_top5[0]:02d}, {best_top5[1]:02d}, {best_top5[2]:02d}, {best_top5[3]:02d}</span>
+                &nbsp;|&nbsp; <b>#5:</b> {best_top5[4]:02d}
             </div>
             <div style="color: #94a3b8; font-size: 11.5px; margin-top: 3px;">
-                Najlepsza para w Z{best_w} (1500 los.): <b style="color:#facc15;">{best_pair_lbl_leader}</b>
+                Najlepsza para w Z{best_w}: <b style="color:#facc15;">{best_pair_lbl_leader}</b>
                 ({best_pair_nums_leader[0]:02d}, {best_pair_nums_leader[1]:02d} — <b>{best_pair_pct_leader:.2f}%</b>)
             </div>
         </div>
@@ -1731,34 +1954,34 @@ with pred_col1:
 
 with pred_col2:
     st.metric(
-        f"Trafialność #1+#2 (Z{best_w})",
+        f"Dwójka #1+#2 (Z{best_w})",
         f"{m_22:.2f}%",
         delta=f"{m_22 - b_22:+.2f} pp vs losowe ({b_22:.2f}%)",
     )
     st.metric(
-        f"Trafialność 3/3 (Z{best_w})",
-        f"{m_33:.2f}%",
-        delta=f"{m_33 - b_33:+.2f} pp vs losowe ({b_33:.2f}%)",
+        f"Czwórka 2+/4 (Z{best_w})",
+        f"{m_4:.2f}%",
+        delta=f"{m_4 - b_4:+.2f} pp (akt. odst.: {gap_now_4})",
     )
 
 with pred_col3:
     st.metric(
-        "Aktualny odstęp #1+#2 (pudła)",
-        f"{gap_now_22} los.",
-        delta=f"Śr.: {fmt_opt(gap_avg_22)} | Akt. 3/3: {gap_now_33}",
+        f"Bilans Z{best_w} (stawka {stake_pln:.0f} zł)",
+        f"2L: {f2_b['net']:+.0f} zł ({f2_b['roi']:+.1f}%)",
+        delta=f"3L: {f3_b['net']:+.0f} zł | 4L: {f4_b['net']:+.0f} zł",
         delta_color="off",
     )
     meta_txt = (
-        f"  \n**META ({meta_lookback}g, out-of-sample):** `Z{meta_info['next_chosen_w']}` → "
+        f"  \n**META ({meta_lookback}g):** `Z{meta_info['next_chosen_w']}` → "
         f"**`{meta_info['next_top5'][0]:02d}, {meta_info['next_top5'][1]:02d}`** "
         f"(`{meta_info['pct_2_2_t2' if use_t2 else 'pct_2_2_t1']:.2f}%`)"
         if meta_info is not None
         else ""
     )
     st.markdown(
-        f"**Lokalny konsensus sąsiadów** (`{neighbors_lbl}`):  \n"
-        f"Para: **`{local_cons_top2[0]:02d}`**, **`{local_cons_top2[1]:02d}`** "
-        f"(Trójka: `{', '.join(f'{x:02d}' for x in local_cons_top3)}`)"
+        f"**Konsensus sąsiadów** (`{neighbors_lbl}`):  \n"
+        f"**`{local_cons_top2[0]:02d}`**, **`{local_cons_top2[1]:02d}`** "
+        f"(3L: `{', '.join(f'{x:02d}' for x in local_cons_top3)}`)"
         + meta_txt
     )
 
@@ -1766,38 +1989,24 @@ with pred_col3:
 # ZAKŁADKI GŁÓWNE
 # =====================================================================
 tab_mobile, tab_rank, tab_gaps, tab_table1500 = st.tabs([
-    "🔥 1. Mapa i Tabela Par (Mobile)",
-    "📊 2. Sąsiedztwo, Ranking i Pary",
-    "⏱️ 3. Statystyki Odstępów",
+    "🔥 1. Mapa i Tabela (2L / 3L / 4L)",
+    "📊 2. Sąsiedztwo, Pary i Ranking",
+    "⏱️ 3. Odstępy i Krzywa Kapitału",
     "📋 4. Tabela 1500 Losowań",
 ])
 
 # ---------------------------------------------------------------------
-# ZAKŁADKA 1: MAPA KAFELKÓW + TABELA WYBRANEJ PARY (#1+#2 / #1+#3 / #2+#3)
+# ZAKŁADKA 1: MAPA KAFELKÓW + TABELA MOBILNA (PARY + TRÓJKA + CZWÓRKA)
 # ---------------------------------------------------------------------
 with tab_mobile:
-    mc_p1, mc_p2, mc_p3, mc_p4 = st.columns([0.75, 0.75, 1.05, 0.85])
-    with mc_p1:
-        thresh_pair = int(
-            st.number_input(
-                "Żółty alert pary 2/2 (>):",
-                min_value=3,
-                max_value=80,
-                value=12,
-                step=1,
-            )
-        )
-    with mc_p2:
-        thresh_triple = int(
-            st.number_input(
-                "Żółty alert 2+/3 (>):",
-                min_value=2,
-                max_value=40,
-                value=10,
-                step=1,
-            )
-        )
-    with mc_p3:
+    mc1, mc2, mc3, mc4, mc5 = st.columns([0.7, 0.7, 0.7, 1.05, 0.85])
+    with mc1:
+        thresh_pair = int(st.number_input("Alert 2/2 (>):", min_value=3, max_value=80, value=12, step=1))
+    with mc2:
+        thresh_triple = int(st.number_input("Alert 2+/3 (>):", min_value=2, max_value=40, value=10, step=1))
+    with mc3:
+        thresh_quad = int(st.number_input("Alert 2+/4 (>):", min_value=2, max_value=25, value=6, step=1))
+    with mc4:
         selector_options = [int(lbl[1:]) for lbl in df_ranked_fixed["Zakres"].tolist()]
         if meta_info is not None:
             selector_options.append("META")
@@ -1814,12 +2023,12 @@ with tab_mobile:
             format_func=fmt_sel_opt,
             key="mobile_w_sel",
         )
-    with mc_p4:
+    with mc5:
         n_games_opt = st.selectbox(
-            "Liczba gier na mapie:",
+            "Liczba gier:",
             options=[100, 200, 300, 500, 1500],
             index=2,
-            format_func=lambda x: "Wszystkie (do 1500)" if x == 1500 else f"Ost. {x} gier",
+            format_func=lambda x: "Wszystkie" if x == 1500 else f"Ost. {x} gier",
         )
 
     target_w_data = meta_info if selected_w_mobile == "META" else detailed_by_window[selected_w_mobile]
@@ -1827,9 +2036,9 @@ with tab_mobile:
     best_pk_sel = target_w_data["best_pair_t2"] if use_t2 else target_w_data["best_pair_t1"]
     top5_sel = target_w_data["next_top5"]
 
-    # Kompaktowe porównanie 3 par na PEŁNYCH 1500 losowaniach dla wybranego zakresu
-    pcols = st.columns(3)
-    for col_box, pk in zip(pcols, ("p12", "p13", "p23")):
+    # Pasek porównania 3 par + Czwórki 2+/4 dla wybranego zakresu (pełne 1500 losowań)
+    pcols = st.columns(4)
+    for col_box, pk in zip(pcols[:3], ("p12", "p13", "p23")):
         st_p = ps_sel[pk]
         pct_v = st_p["pct_t2"] if use_t2 else st_p["pct_t1"]
         hits_v = st_p["hits_t2"] if use_t2 else st_p["hits_t1"]
@@ -1839,31 +2048,45 @@ with tab_mobile:
         base_ref = PROB_2_2_T2 if use_t2 else PROB_2_2_T1
         with col_box:
             st.metric(
-                f"Para {PAIR_META[pk]['label']}{trophy} (typ: {top5_sel[ia]:02d}, {top5_sel[ib]:02d})",
+                f"Para {PAIR_META[pk]['label']}{trophy} ({top5_sel[ia]:02d}, {top5_sel[ib]:02d})",
                 f"{pct_v:.2f}% ({hits_v}x)",
-                delta=f"Akt. odst.: {gap_d['current_gap']} | Max: {gap_d['max_gap']} ({pct_v - base_ref:+.2f} pp)",
+                delta=f"Akt.: {gap_d['current_gap']} | Max: {gap_d['max_gap']} ({pct_v - base_ref:+.2f} pp)",
                 delta_color="off",
             )
+    with pcols[3]:
+        g4_d = target_w_data["gap_2plus4_t2"] if use_t2 else target_w_data["gap_2plus4_t1"]
+        pct4_v = target_w_data["pct_2p4_t2"] if use_t2 else target_w_data["pct_2p4_t1"]
+        base4_ref = PROB_2PLUS4_T2 if use_t2 else PROB_2PLUS4_T1
+        st.metric(
+            f"Czwórka 2+/4 ({top5_sel[0]:02d},{top5_sel[1]:02d},{top5_sel[2]:02d},{top5_sel[3]:02d})",
+            f"{pct4_v:.2f}% ({g4_d['hits']}x)",
+            delta=f"Akt.: {g4_d['current_gap']} | Max: {g4_d['max_gap']} ({pct4_v - base4_ref:+.2f} pp)",
+            delta_color="off",
+        )
 
     track_mode = st.radio(
-        "Wybierz parę / zestaw do śledzenia i liczenia odstępu do żółtego alertu:",
-        options=["p12", "p13", "p23", "triple"],
+        "Wybierz tryb tabeli, odstępu i żółtego alertu:",
+        options=["p12", "p13", "p23", "triple", "quad"],
         index=0,
         horizontal=True,
         format_func=lambda m: (
-            f"🔴 Para #1+#2 (żółty >{thresh_pair})"
+            f"🔴 Para #1+#2 (>{thresh_pair})"
             if m == "p12"
             else (
-                f"🟠 Para #1+#3 (żółty >{thresh_pair})"
+                f"🟠 Para #1+#3 (>{thresh_pair})"
                 if m == "p13"
                 else (
-                    f"🟣 Para #2+#3 (żółty >{thresh_pair})"
+                    f"🟣 Para #2+#3 (>{thresh_pair})"
                     if m == "p23"
-                    else f"🟢 Trójka 2+/3 (żółty >{thresh_triple})"
+                    else (
+                        f"🟢 Trójka 2+/3 (>{thresh_triple})"
+                        if m == "triple"
+                        else f"🔵 Czwórka 2+/4 (>{thresh_quad})"
+                    )
                 )
             )
         ),
-        key="mobile_track_mode",
+        key="mobile_track_mode_v3",
     )
 
     render_heatmap_and_mobile_table(
@@ -1872,18 +2095,19 @@ with tab_mobile:
         track_mode=track_mode,
         threshold_pair=thresh_pair,
         threshold_triple=thresh_triple,
+        threshold_quad=thresh_quad,
         n_games=int(n_games_opt),
         next_draw_id=next_draw_id,
         next_time_short=next_time_short,
         strategy_short=strategy_short,
+        stake=stake_pln,
     )
 
 # ---------------------------------------------------------------------
-# ZAKŁADKA 2: SĄSIEDZTWO LIDERA + RANKING + PORÓWNANIE PAR #1+#2/#1+#3/#2+#3
+# ZAKŁADKA 2: SĄSIEDZTWO + PORÓWNANIE PAR + PEŁNY RANKING Z BILANSEM
 # ---------------------------------------------------------------------
 with tab_rank:
-    # --- SEKCJA A: PANEL SĄSIEDZTWA (np. Z4, Z5, Z6, [Z7], Z8, Z9) ---
-    st.subheader("🧭 1. Panel Sąsiedztwa Zakresów (zamiast mieszania odległych okien)")
+    st.subheader("🧭 1. Panel Sąsiedztwa Zakresów (stabilność wokół lidera)")
     nb_c1, nb_c2 = st.columns([1.0, 1.0])
     with nb_c1:
         anchor_w_ui = st.selectbox(
@@ -1899,7 +2123,7 @@ with tab_rank:
             options=[1, 2, 3],
             index=min(int(neighbor_radius) - 1, 2),
             horizontal=True,
-            format_func=lambda r: f"±{r} ({2*r+1} sąsiednich okien)",
+            format_func=lambda r: f"±{r} ({2*r+1} okien)",
             key="nb_radius_sel",
         )
 
@@ -1911,48 +2135,43 @@ with tab_rank:
         wi = detailed_by_window[w]
         ps = wi["pairs_stats"]
         t5 = wi["next_top5"]
-        p12_v = ps["p12"]["pct_t2"] if use_t2 else ps["p12"]["pct_t1"]
-        p13_v = ps["p13"]["pct_t2"] if use_t2 else ps["p13"]["pct_t1"]
-        p23_v = ps["p23"]["pct_t2"] if use_t2 else ps["p23"]["pct_t1"]
-        p33_v = wi["pct_3_3_t2"] if use_t2 else wi["pct_3_3_t1"]
-        odst_v = ps["p12"]["gap_t2"]["current_gap"] if use_t2 else ps["p12"]["gap_t1"]["current_gap"]
-        best_pk = wi["best_pair_t2"] if use_t2 else wi["best_pair_t1"]
+        fin = wi["finance"]
+        f2 = fin["t2_2"] if use_t2 else fin["t1_2"]
+        f4 = fin["t2_4"] if use_t2 else fin["t1_4"]
         nb_rows.append({
             "Zakres": f"▶ Z{w}" if w == anchor_w_ui else f"Z{w}",
             "Próby": wi["trials_t2"] if use_t2 else wi["trials_t1"],
-            "% #1+#2": round(p12_v, 2),
-            "% #1+#3": round(p13_v, 2),
-            "% #2+#3": round(p23_v, 2),
-            "% 3/3": round(p33_v, 2),
-            "Najl. para": PAIR_META[best_pk]["label"],
-            "Akt. odst. #1+#2": odst_v,
-            "Trójka (#1, #2, #3)": f"{t5[0]:02d}, {t5[1]:02d}, {t5[2]:02d}",
+            "% #1+#2": round(ps["p12"]["pct_t2" if use_t2 else "pct_t1"], 2),
+            "% #1+#3": round(ps["p13"]["pct_t2" if use_t2 else "pct_t1"], 2),
+            "% #2+#3": round(ps["p23"]["pct_t2" if use_t2 else "pct_t1"], 2),
+            "% 2+/4": round(wi["pct_2p4_t2" if use_t2 else "pct_2p4_t1"], 2),
+            "Bilans 2L (zł)": round(f2["net"], 1),
+            "Bilans 4L (zł)": round(f4["net"], 1),
+            "Czwórka (#1..#4)": f"{t5[0]:02d}, {t5[1]:02d}, {t5[2]:02d}, {t5[3]:02d}",
         })
 
-    df_nb = pd.DataFrame(nb_rows)
     st.caption(
         f"Sąsiedztwo **`{', '.join(f'Z{w}' for w in nb_windows)}`** → "
         f"Lokalny konsensus: para **`{nb_cons2[0]:02d}, {nb_cons2[1]:02d}`** "
-        f"(trójka: `{', '.join(f'{x:02d}' for x in nb_cons3)}`). "
-        f"Sprawdź, czy wokół `Z{anchor_w_ui}` tworzy się stabilna górka, czy pojedynczy wyskok."
+        f"(trójka: `{', '.join(f'{x:02d}' for x in nb_cons3)}`)."
     )
     st.dataframe(
-        df_nb,
+        pd.DataFrame(nb_rows),
         hide_index=True,
         use_container_width=True,
         column_config={
             "% #1+#2": st.column_config.NumberColumn("% #1+#2", format="%.2f%%"),
             "% #1+#3": st.column_config.NumberColumn("% #1+#3", format="%.2f%%"),
             "% #2+#3": st.column_config.NumberColumn("% #2+#3", format="%.2f%%"),
-            "% 3/3": st.column_config.NumberColumn("% 3/3", format="%.2f%%"),
+            "% 2+/4": st.column_config.NumberColumn("% 2+/4", format="%.2f%%"),
+            "Bilans 2L (zł)": st.column_config.NumberColumn("Bilans 2L", format="%+.0f zł"),
+            "Bilans 4L (zł)": st.column_config.NumberColumn("Bilans 4L", format="%+.0f zł"),
         },
     )
 
     st.divider()
 
-    # --- SEKCJA B: PORÓWNANIE PAR #1+#2 vs #1+#3 vs #2+#3 NA 1500 LOSOWANIACH ---
-    st.subheader("🎯 2. Która para z Trójki trafia częściej? (`#1+#2` vs `#1+#3` vs `#2+#3`)")
-
+    st.subheader("🎯 2. Porównanie par `#1+#2` vs `#1+#3` vs `#2+#3` (pełne 1500 losowań)")
     tot_trials = sum(detailed_by_window[w]["trials_t2" if use_t2 else "trials_t1"] for w in avail_sorted_w)
     tot_p12 = sum(detailed_by_window[w]["pairs_stats"]["p12"]["hits_t2" if use_t2 else "hits_t1"] for w in avail_sorted_w)
     tot_p13 = sum(detailed_by_window[w]["pairs_stats"]["p13"]["hits_t2" if use_t2 else "hits_t1"] for w in avail_sorted_w)
@@ -1961,9 +2180,9 @@ with tab_rank:
 
     agg_c1, agg_c2, agg_c3 = st.columns(3)
     for box, lbl, hits_tot in [
-        (agg_c1, "Łącznie wszystkie 12 zakresów: #1+#2", tot_p12),
-        (agg_c2, "Łącznie wszystkie 12 zakresów: #1+#3", tot_p13),
-        (agg_c3, "Łącznie wszystkie 12 zakresów: #2+#3", tot_p23),
+        (agg_c1, "Łącznie 12 zakresów: #1+#2", tot_p12),
+        (agg_c2, "Łącznie 12 zakresów: #1+#3", tot_p13),
+        (agg_c3, "Łącznie 12 zakresów: #2+#3", tot_p23),
     ]:
         pct_tot = (hits_tot / tot_trials * 100.0) if tot_trials > 0 else 0.0
         with box:
@@ -1983,20 +2202,17 @@ with tab_rank:
                 "Para": PAIR_META[pk]["label"],
                 "Procent": round(ps[pk]["pct_t2" if use_t2 else "pct_t1"], 2),
             })
+    chart_order_with_meta = chart_order + (["META"] if meta_info is not None else [])
     if meta_info is not None:
-        chart_order_with_meta = chart_order + ["META"]
         for pk in ("p12", "p13", "p23"):
             pair_chart_rows.append({
                 "Zakres": "META",
                 "Para": PAIR_META[pk]["label"],
                 "Procent": round(meta_info["pairs_stats"][pk]["pct_t2" if use_t2 else "pct_t1"], 2),
             })
-    else:
-        chart_order_with_meta = chart_order
 
-    df_pair_chart = pd.DataFrame(pair_chart_rows)
     pair_bars = (
-        alt.Chart(df_pair_chart)
+        alt.Chart(pd.DataFrame(pair_chart_rows))
         .mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
         .encode(
             x=alt.X("Zakres:N", sort=chart_order_with_meta, title="Zakres"),
@@ -2004,31 +2220,26 @@ with tab_rank:
             y=alt.Y("Procent:Q", title=f"Skuteczność 2/2 (%) — {'2-los.' if use_t2 else 'T+1'}"),
             color=alt.Color(
                 "Para:N",
-                scale=alt.Scale(
-                    domain=["#1+#2", "#1+#3", "#2+#3"],
-                    range=["#ef4444", "#f97316", "#a855f7"],
-                ),
+                scale=alt.Scale(domain=["#1+#2", "#1+#3", "#2+#3"], range=["#ef4444", "#f97316", "#a855f7"]),
                 legend=alt.Legend(orient="top", title=None),
             ),
             tooltip=["Zakres:N", "Para:N", alt.Tooltip("Procent:Q", format=".2f")],
         )
     )
     pair_rule = (
-        alt.Chart(pd.DataFrame({"y": [base_pair_pct], "Opis": [f"Baza losowa ({base_pair_pct:.2f}%)"]}))
+        alt.Chart(pd.DataFrame({"y": [base_pair_pct], "Opis": [f"Losowe ({base_pair_pct:.2f}%)"]}))
         .mark_rule(strokeDash=[5, 4], color="#facc15", strokeWidth=1.5)
         .encode(y="y:Q", tooltip=["Opis:N"])
     )
-    st.altair_chart((pair_bars + pair_rule).properties(height=280), use_container_width=True)
+    st.altair_chart((pair_bars + pair_rule).properties(height=270), use_container_width=True)
 
     st.divider()
 
-    # --- SEKCJA C: PEŁNY RANKING 12 ZAKRESÓW + META ---
-    st.subheader("📊 3. Pełny Ranking Zakresów (3..25 + META out-of-sample)")
+    st.subheader("📊 3. Pełny Ranking Zakresów (3..25 + META) z Bilansem Keno PL")
     st.caption(
-        f"Baza losowa Keno (20/70): **T+1**: 2/2 = **{PROB_2_2_T1:.2f}%**, 3/3 = **{PROB_3_3_T1:.2f}%** | "
-        f"**2-los. (T+1/T+2)**: 2/2 = **{PROB_2_2_T2:.2f}%**, 3/3 = **{PROB_3_3_T2:.2f}%** | "
-        f"**suma T+1∪T+2**: ~**{PROB_UNION_2_2_T2:.2f}%**. "
-        f"Aktywny tie-breaker: **{tie_tag}**."
+        f"Baza losowa Keno (20/70): **T+1**: 2/2 = **{PROB_2_2_T1:.2f}%**, 3/3 = **{PROB_3_3_T1:.2f}%**, 2+/4 = **{PROB_2PLUS4_T1:.2f}%** | "
+        f"**2-los.**: 2/2 = **{PROB_2_2_T2:.2f}%**, 3/3 = **{PROB_3_3_T2:.2f}%**, suma T+1∪T+2 = ~**{PROB_UNION_2_2_T2:.2f}%**. "
+        f"Bilans liczony dla stawki **{stake_pln:.0f} zł** (Keno PL: 2/2={7*stake_pln:.0f} zł; 3L: {2*stake_pln:.0f}/{9*stake_pln:.0f} zł; 4L: {stake_pln:.0f}/{2*stake_pln:.0f}/{30*stake_pln:.0f} zł)."
     )
 
     display_cols = [
@@ -2037,18 +2248,18 @@ with tab_rank:
         "% #1+#2 (T+1)",
         "% #1+#3 (T+1)",
         "% #2+#3 (T+1)",
-        "Najl. para",
         "z #1+#2",
         "% 3/3 (T+1)",
-        "Akt. odst. #1+#2",
-        "Śr. odst. #1+#2",
-        "Max odst. #1+#2",
+        "% 2+/4 (T+1)",
+        "Akt. #1+#2",
+        "Max #1+#2",
+        "Akt. 2+/4",
+        "Bilans 2L (zł)",
+        "Bilans 3L (zł)",
+        "Bilans 4L (zł)",
         "% #1+#2 (2-los.)",
-        "% 3/3 (2-los.)",
-        "% suma T+1∪T+2",
         "Dwójka #1+#2",
-        "#3",
-        "#4|5",
+        "#3|#4",
     ]
 
     def style_ranking_rows(row):
@@ -2066,25 +2277,24 @@ with tab_rank:
         column_config={
             "Zakres": st.column_config.TextColumn("Zakres", width="small"),
             "Próby T+1": st.column_config.NumberColumn("Próby", format="%d", width="small"),
-            "% #1+#2 (T+1)": st.column_config.NumberColumn("#1+#2 T+1", format="%.2f%%", width="small"),
-            "% #1+#3 (T+1)": st.column_config.NumberColumn("#1+#3 T+1", format="%.2f%%", width="small"),
-            "% #2+#3 (T+1)": st.column_config.NumberColumn("#2+#3 T+1", format="%.2f%%", width="small"),
-            "Najl. para": st.column_config.TextColumn("Najl. para", width="small"),
-            "z #1+#2": st.column_config.NumberColumn("z-score", format="%+.2f", width="small"),
-            "% 3/3 (T+1)": st.column_config.NumberColumn("3/3 T+1", format="%.2f%%", width="small"),
-            "Akt. odst. #1+#2": st.column_config.NumberColumn("Akt.", format="%d", width="small"),
-            "Śr. odst. #1+#2": st.column_config.NumberColumn("Śr.", format="%.1f", width="small"),
-            "Max odst. #1+#2": st.column_config.NumberColumn("Max", format="%d", width="small"),
-            "% #1+#2 (2-los.)": st.column_config.NumberColumn("#1+#2 2-los.", format="%.2f%%", width="small"),
-            "% 3/3 (2-los.)": st.column_config.NumberColumn("3/3 2-los.", format="%.2f%%", width="small"),
-            "% suma T+1∪T+2": st.column_config.NumberColumn("T+1∪T+2", format="%.2f%%", width="small"),
+            "% #1+#2 (T+1)": st.column_config.NumberColumn("#1+#2", format="%.2f%%", width="small"),
+            "% #1+#3 (T+1)": st.column_config.NumberColumn("#1+#3", format="%.2f%%", width="small"),
+            "% #2+#3 (T+1)": st.column_config.NumberColumn("#2+#3", format="%.2f%%", width="small"),
+            "z #1+#2": st.column_config.NumberColumn("z", format="%+.2f", width="small"),
+            "% 3/3 (T+1)": st.column_config.NumberColumn("3/3", format="%.2f%%", width="small"),
+            "% 2+/4 (T+1)": st.column_config.NumberColumn("2+/4", format="%.2f%%", width="small"),
+            "Akt. #1+#2": st.column_config.NumberColumn("Akt.2", format="%d", width="small"),
+            "Max #1+#2": st.column_config.NumberColumn("Max2", format="%d", width="small"),
+            "Akt. 2+/4": st.column_config.NumberColumn("Akt.4", format="%d", width="small"),
+            "Bilans 2L (zł)": st.column_config.NumberColumn("Bil. 2L", format="%+.0f zł", width="small"),
+            "Bilans 3L (zł)": st.column_config.NumberColumn("Bil. 3L", format="%+.0f zł", width="small"),
+            "Bilans 4L (zł)": st.column_config.NumberColumn("Bil. 4L", format="%+.0f zł", width="small"),
+            "% #1+#2 (2-los.)": st.column_config.NumberColumn("2/2 2-los", format="%.2f%%", width="small"),
             "Dwójka #1+#2": st.column_config.TextColumn("#1+#2", width="small"),
-            "#3": st.column_config.TextColumn("#3", width="small"),
-            "#4|5": st.column_config.TextColumn("#4|5", width="small"),
+            "#3|#4": st.column_config.TextColumn("#3|#4", width="small"),
         },
     )
 
-    # Wykresy zgrupowane Altair: T+1 vs T+1/T+2
     chart_base = df_summary.copy()
     if meta_info is not None:
         chart_base = pd.concat(
@@ -2093,14 +2303,8 @@ with tab_rank:
         )
 
     def build_grouped_altair_chart(df_src, col_t1, col_t2, title_y, base_t1, base_t2):
-        melted = df_src.melt(
-            id_vars=["Zakres"],
-            value_vars=[col_t1, col_t2],
-            var_name="Horyzont",
-            value_name="Procent",
-        )
+        melted = df_src.melt(id_vars=["Zakres"], value_vars=[col_t1, col_t2], var_name="Horyzont", value_name="Procent")
         melted["Horyzont"] = melted["Horyzont"].map({col_t1: "T+1 (1 los.)", col_t2: "T+1/T+2 (2 los.)"})
-
         bars = (
             alt.Chart(melted)
             .mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
@@ -2110,16 +2314,12 @@ with tab_rank:
                 y=alt.Y("Procent:Q", title=title_y),
                 color=alt.Color(
                     "Horyzont:N",
-                    scale=alt.Scale(
-                        domain=["T+1 (1 los.)", "T+1/T+2 (2 los.)"],
-                        range=["#38bdf8", "#f97316"],
-                    ),
+                    scale=alt.Scale(domain=["T+1 (1 los.)", "T+1/T+2 (2 los.)"], range=["#38bdf8", "#f97316"]),
                     legend=alt.Legend(orient="top", title=None),
                 ),
                 tooltip=["Zakres:N", "Horyzont:N", alt.Tooltip("Procent:Q", format=".2f")],
             )
         )
-
         ref_df = pd.DataFrame([
             {"val": base_t1, "Opis": f"Losowe T+1 ({base_t1:.2f}%)"},
             {"val": base_t2, "Opis": f"Losowe 2-los. ({base_t2:.2f}%)"},
@@ -2131,52 +2331,42 @@ with tab_rank:
                 y="val:Q",
                 color=alt.Color(
                     "Opis:N",
-                    scale=alt.Scale(
-                        domain=[ref_df.iloc[0]["Opis"], ref_df.iloc[1]["Opis"]],
-                        range=["#7dd3fc", "#fdba74"],
-                    ),
+                    scale=alt.Scale(domain=[ref_df.iloc[0]["Opis"], ref_df.iloc[1]["Opis"]], range=["#7dd3fc", "#fdba74"]),
                     legend=alt.Legend(orient="bottom", title=None),
                 ),
                 tooltip=["Opis:N"],
             )
         )
-        return (bars + rules).properties(height=280)
+        return (bars + rules).properties(height=270)
 
     ch1, ch2 = st.columns(2)
     with ch1:
         st.markdown("**Skuteczność #1+#2 (%) — T+1 vs T+1/T+2**")
         st.altair_chart(
-            build_grouped_altair_chart(
-                chart_base, "% #1+#2 (T+1)", "% #1+#2 (2-los.)", "Trafialność #1+#2 (%)", PROB_2_2_T1, PROB_2_2_T2
-            ),
+            build_grouped_altair_chart(chart_base, "% #1+#2 (T+1)", "% #1+#2 (2-los.)", "Trafialność #1+#2 (%)", PROB_2_2_T1, PROB_2_2_T2),
             use_container_width=True,
         )
     with ch2:
-        st.markdown("**Skuteczność 3/3 (%) — T+1 vs T+1/T+2**")
+        st.markdown("**Skuteczność Czwórki 2+/4 (%) — T+1 vs T+1/T+2**")
         st.altair_chart(
-            build_grouped_altair_chart(
-                chart_base, "% 3/3 (T+1)", "% 3/3 (2-los.)", "Trafialność 3/3 (%)", PROB_3_3_T1, PROB_3_3_T2
-            ),
+            build_grouped_altair_chart(chart_base, "% 2+/4 (T+1)", "% 2+/4 (2-los.)", "Trafialność 2+/4 (%)", PROB_2PLUS4_T1, PROB_2PLUS4_T2),
             use_container_width=True,
         )
 
 # ---------------------------------------------------------------------
-# ZAKŁADKA 3: STATYSTYKI ODSTĘPÓW (WSZYSTKIE 3 PARY + 3/3 + WYKRES)
+# ZAKŁADKA 3: STATYSTYKI ODSTĘPÓW + KRZYWA KAPITAŁU (PLN)
 # ---------------------------------------------------------------------
 with tab_gaps:
-    st.subheader("Szczegółowa analiza odstępów między trafieniami")
-    st.caption(
-        "Wszystkie wartości oznaczają **liczbę kolejnych pudeł** po ostatnim trafieniu (`0` = dwa trafienia pod rząd)."
-    )
+    st.subheader("Odstępy między trafieniami i krzywa kapitału (Keno PL)")
 
-    gc1, gc2 = st.columns([1.2, 1.0])
+    gc1, gc2 = st.columns([1.15, 1.05])
     with gc1:
         gap_sel_options = [int(lbl[1:]) for lbl in df_ranked_fixed["Zakres"].tolist()]
         if meta_info is not None:
             gap_sel_options.append("META")
 
         inspect_w = st.selectbox(
-            "Wybierz zakres do analizy odstępów:",
+            "Wybierz zakres do analizy:",
             options=gap_sel_options,
             index=0,
             format_func=lambda x: (
@@ -2188,19 +2378,17 @@ with tab_gaps:
         )
     with gc2:
         chart_pair_key = st.radio(
-            "Para na wykresie odstępów (T+1):",
-            options=["p12", "p13", "p23"],
+            "Zestaw na wykresie odstępów (T+1):",
+            options=["p12", "p13", "p23", "quad"],
             index=0,
             horizontal=True,
-            format_func=lambda k: f"Para {PAIR_META[k]['label']}",
+            format_func=lambda k: "Czwórka 2+/4" if k == "quad" else f"Para {PAIR_META[k]['label']}",
             key="gaps_pair_sel",
         )
 
     w_data = meta_info if inspect_w == "META" else detailed_by_window[inspect_w]
     ps_g = w_data["pairs_stats"]
-    g3_t1 = w_data["gap_3_3_t1"]
-    gp_t1 = w_data["gap_2plus_t1"]
-    g3_t2 = w_data["gap_3_3_t2"]
+    w_lbl = "META" if inspect_w == "META" else f"Z{inspect_w}"
 
     def make_gap_row(name, g_obj, pct_val, exp_miss):
         return {
@@ -2220,17 +2408,10 @@ with tab_gaps:
         make_gap_row("Para #1+#2 (T+1)", ps_g["p12"]["gap_t1"], ps_g["p12"]["pct_t1"], EXP_MISS_2_2_T1),
         make_gap_row("Para #1+#3 (T+1)", ps_g["p13"]["gap_t1"], ps_g["p13"]["pct_t1"], EXP_MISS_2_2_T1),
         make_gap_row("Para #2+#3 (T+1)", ps_g["p23"]["gap_t1"], ps_g["p23"]["pct_t1"], EXP_MISS_2_2_T1),
-        make_gap_row("Trójka 3/3 (T+1)", g3_t1, w_data["pct_3_3_t1"], EXP_MISS_3_3_T1),
-        make_gap_row(
-            "Trójka 2+/3 (T+1)",
-            gp_t1,
-            (gp_t1["hits"] / w_data["trials_t1"] * 100.0) if w_data["trials_t1"] else 0.0,
-            EXP_MISS_2PLUS_T1,
-        ),
+        make_gap_row("Czwórka 2+/4 (T+1)", w_data["gap_2plus4_t1"], w_data["pct_2p4_t1"], EXP_MISS_2PLUS4_T1),
+        make_gap_row("Trójka 3/3 (T+1)", w_data["gap_3_3_t1"], w_data["pct_3_3_t1"], EXP_MISS_3_3_T1),
         make_gap_row("Para #1+#2 (T+1/T+2)", ps_g["p12"]["gap_t2"], ps_g["p12"]["pct_t2"], EXP_MISS_2_2_T2),
-        make_gap_row("Para #1+#3 (T+1/T+2)", ps_g["p13"]["gap_t2"], ps_g["p13"]["pct_t2"], EXP_MISS_2_2_T2),
-        make_gap_row("Para #2+#3 (T+1/T+2)", ps_g["p23"]["gap_t2"], ps_g["p23"]["pct_t2"], EXP_MISS_2_2_T2),
-        make_gap_row("Trójka 3/3 (T+1/T+2)", g3_t2, w_data["pct_3_3_t2"], EXP_MISS_3_3_T2),
+        make_gap_row("Czwórka 2+/4 (T+1/T+2)", w_data["gap_2plus4_t2"], w_data["pct_2p4_t2"], EXP_MISS_2PLUS4_T2),
     ]
 
     st.dataframe(
@@ -2251,22 +2432,53 @@ with tab_gaps:
         },
     )
 
-    hit_flag_col = f"hit_{chart_pair_key}_t1"
-    hits_sel = [r for r in w_data["all_trials_log"] if r[hit_flag_col]]
+    # --- KRZYWA KAPITAŁU (PLN) DLA 2L / 3L / 4L ---
+    eq_log = w_data["all_trials_log"]
+    if len(eq_log) >= 2:
+        cum2 = cum3 = cum4 = 0.0
+        eq_rows = []
+        for step_i, r in enumerate(eq_log, start=1):
+            cum2 += payout_for_hits(r["c2_t1"], KENO_PAYOUT_MULT_2, stake_pln) - stake_pln
+            cum3 += payout_for_hits(r["c3_t1"], KENO_PAYOUT_MULT_3, stake_pln) - stake_pln
+            cum4 += payout_for_hits(r["c4_t1"], KENO_PAYOUT_MULT_4, stake_pln) - stake_pln
+            eq_rows.append({"Gra": step_i, "2 liczby (#1+#2)": cum2, "3 liczby (#1..#3)": cum3, "4 liczby (#1..#4)": cum4})
+
+        df_eq = pd.DataFrame(eq_rows).melt(id_vars=["Gra"], var_name="Typ gry", value_name="Bilans (zł)")
+        st.markdown(f"**Krzywa kapitału netto (T+1, stawka {stake_pln:.0f} zł/los.) — {w_lbl}**")
+        eq_lines = (
+            alt.Chart(df_eq)
+            .mark_line(strokeWidth=2)
+            .encode(
+                x=alt.X("Gra:Q", title="Kolejna sprawdzona gra"),
+                y=alt.Y("Bilans (zł):Q", title="Skumulowany bilans (zł)"),
+                color=alt.Color(
+                    "Typ gry:N",
+                    scale=alt.Scale(
+                        domain=["2 liczby (#1+#2)", "3 liczby (#1..#3)", "4 liczby (#1..#4)"],
+                        range=["#ef4444", "#38bdf8", "#4ade80"],
+                    ),
+                    legend=alt.Legend(orient="top", title=None),
+                ),
+                tooltip=["Gra:Q", "Typ gry:N", alt.Tooltip("Bilans (zł):Q", format="+.0f")],
+            )
+        )
+        zero_rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="#94a3b8").encode(y="y:Q")
+        st.altair_chart((eq_lines + zero_rule).properties(height=280), use_container_width=True)
+
+    # --- WYKRES ODSTĘPÓW ---
+    hit_flag_col = "hit_2plus4_t1" if chart_pair_key == "quad" else f"hit_{chart_pair_key}_t1"
+    alert_val = thresh_quad if chart_pair_key == "quad" else thresh_pair
+    exp_val = EXP_MISS_2PLUS4_T1 if chart_pair_key == "quad" else EXP_MISS_2_2_T1
+    lbl_chart = "Czwórki 2+/4" if chart_pair_key == "quad" else f"pary {PAIR_META[chart_pair_key]['label']}"
+
+    hits_sel = [r for r in eq_log if r[hit_flag_col]]
     if len(hits_sel) >= 2:
-        df_h = pd.DataFrame([
-            {"target_id": str(r["target_id"]), "trial_idx": r["trial_idx"]}
-            for r in hits_sel
-        ])
+        df_h = pd.DataFrame([{"target_id": str(r["target_id"]), "trial_idx": r["trial_idx"]} for r in hits_sel])
         df_h["Odstęp"] = df_h["trial_idx"].diff() - 1
         df_h = df_h.dropna(subset=["Odstęp"]).tail(50).reset_index(drop=True)
         df_h["Odstęp"] = df_h["Odstęp"].astype(int)
 
-        w_lbl = "META" if inspect_w == "META" else f"Z{inspect_w}"
-        st.markdown(
-            f"**Ostatnie odstępy (liczba pudeł) między trafieniami pary {PAIR_META[chart_pair_key]['label']} (T+1) — {w_lbl}**"
-        )
-
+        st.markdown(f"**Ostatnie 50 odstępów (pudeł) między trafieniami {lbl_chart} (T+1) — {w_lbl}**")
         ids_order = df_h["target_id"].tolist()
         step_x = max(1, len(ids_order) // 10)
         tick_vals = ids_order[::step_x]
@@ -2275,27 +2487,22 @@ with tab_gaps:
             alt.Chart(df_h)
             .mark_line(point=True, color="#38bdf8", strokeWidth=2)
             .encode(
-                x=alt.X(
-                    "target_id:N",
-                    sort=ids_order,
-                    title=f"Losowanie trafienia {PAIR_META[chart_pair_key]['label']}",
-                    axis=alt.Axis(values=tick_vals, labelAngle=-35),
-                ),
+                x=alt.X("target_id:N", sort=ids_order, title="Losowanie trafienia", axis=alt.Axis(values=tick_vals, labelAngle=-35)),
                 y=alt.Y("Odstęp:Q", title="Liczba pudeł przed trafieniem"),
                 tooltip=["target_id:N", "Odstęp:Q"],
             )
         )
         alert_rule = (
-            alt.Chart(pd.DataFrame({"y": [thresh_pair], "Opis": [f"Żółty alert (>{thresh_pair})"]}))
+            alt.Chart(pd.DataFrame({"y": [alert_val], "Opis": [f"Żółty alert (>{alert_val})"]}))
             .mark_rule(strokeDash=[6, 4], color="#facc15", strokeWidth=1.8)
             .encode(y="y:Q", tooltip=["Opis:N"])
         )
         avg_rule = (
-            alt.Chart(pd.DataFrame({"y": [EXP_MISS_2_2_T1], "Opis": [f"Śr. losowa ({EXP_MISS_2_2_T1:.1f})"]}))
+            alt.Chart(pd.DataFrame({"y": [exp_val], "Opis": [f"Śr. losowa ({exp_val:.1f})"]}))
             .mark_rule(strokeDash=[3, 3], color="#94a3b8", strokeWidth=1.2)
             .encode(y="y:Q", tooltip=["Opis:N"])
         )
-        st.altair_chart((line + alert_rule + avg_rule).properties(height=300), use_container_width=True)
+        st.altair_chart((line + alert_rule + avg_rule).properties(height=270), use_container_width=True)
 
 # ---------------------------------------------------------------------
 # ZAKŁADKA 4: PEŁNA TABELA 1500 LOSOWAŃ (DOMYŚLNIE 300 DLA TELEFONU)
